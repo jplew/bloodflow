@@ -65,16 +65,79 @@ static BOOL allowed(NSString *key) {
                : [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio] ==
                      AVAuthorizationStatusAuthorized;
 }
-@interface Windows : NSObject <NSSearchFieldDelegate>
+@interface Windows : NSObject <NSSearchFieldDelegate, NSSoundDelegate>
 @property NSWindow *settings, *log;
 @property NSScrollView *form, *rows;
 @property NSSearchField *query;
-@property NSTextField *percentage;
+@property NSTextField *percentage, *widthValue;
+@property NSSound *playback;
+@property NSString *playingID;
 @end
 static Windows *windows;
 @implementation Windows
+- (void)editDictionary:(NSString *)source error:(NSString *)problem {
+    NSAlert *sheet = [NSAlert new];
+    sheet.messageText = @"Personal dictionary";
+    sheet.informativeText = problem ?: @"Enter one preferred spelling per line. Add mishearings after an equals sign, separated by commas. For example, Bloodflow = blood flow, blood flo.";
+    NSScrollView *box = [[NSScrollView alloc] initWithFrame:NSMakeRect(0, 0, 410, 168)];
+    box.hasVerticalScroller = YES;
+    box.borderType = NSBezelBorder;
+    NSTextView *edit = [[NSTextView alloc] initWithFrame:box.contentView.bounds];
+    edit.autoresizingMask = NSViewWidthSizable;
+    edit.richText = NO;
+    edit.automaticQuoteSubstitutionEnabled = NO;
+    edit.automaticDashSubstitutionEnabled = NO;
+    edit.automaticSpellingCorrectionEnabled = NO;
+    edit.automaticTextReplacementEnabled = NO;
+    edit.textContainerInset = NSMakeSize(5, 8);
+    edit.font = [NSFont monospacedSystemFontOfSize:13 weight:NSFontWeightRegular];
+    edit.string = source;
+    box.documentView = edit;
+    sheet.accessoryView = box;
+    [sheet addButtonWithTitle:@"Save"];
+    [sheet addButtonWithTitle:@"Cancel"];
+    sheet.window.initialFirstResponder = edit;
+    [sheet beginSheetModalForWindow:_settings completionHandler:^(NSModalResponse action) {
+        if (action != NSAlertFirstButtonReturn)
+            return;
+        NSString *rules = [edit.string copy];
+        NSString *error = setDictionary(rules);
+        if (error) {
+            [self editDictionary:rules error:error];
+            return;
+        }
+        [prefs setObject:rules forKey:@"personalDictionary"];
+        requestInput(Input(Preferences));
+    }];
+}
 - (void)change:(NSControl *)view {
     NSString *key = view.identifier;
+    if ([key isEqual:@"personalDictionary"]) {
+        [self editDictionary:[prefs stringForKey:key] ?: @"" error:nil];
+        return;
+    }
+    if ([key isEqual:@"clearRecordings"]) {
+        NSAlert *alert = [NSAlert new];
+        alert.messageText = @"Delete all debug recordings?";
+        alert.informativeText = @"Deletes saved WAV files and diagnostic reports. History and canceled takes stay available.";
+        [alert addButtonWithTitle:@"Cancel"];
+        [alert addButtonWithTitle:@"Delete recordings"].hasDestructiveAction = YES;
+        [alert beginSheetModalForWindow:_settings completionHandler:^(NSModalResponse choice) {
+            if (choice == NSAlertSecondButtonReturn) {
+                stopPlayback();
+                [history.debugArchive remove:nil];
+            }
+        }];
+        return;
+    }
+    if ([key isEqual:@"hudWidth"]) {
+        double width = round(view.doubleValue / 4) * 4;
+        [prefs setDouble:width forKey:key];
+        _widthValue.stringValue = [NSString stringWithFormat:@"%.0f pt", width];
+        // A drag must not reset an in-flight correction or restart cleanup.
+        [hud refresh];
+        return;
+    }
     if ([key isEqual:@"opacity"]) {
         [prefs setDouble:view.doubleValue forKey:opacityKey()];
         _percentage.stringValue = [NSString stringWithFormat:@"%.0f%%", view.doubleValue * 100];
@@ -110,6 +173,8 @@ static Windows *windows;
     } else {
         BOOL on = [(NSSwitch *)view state] == NSControlStateValueOn;
         [prefs setBool:[key isEqual:@"compactHUD"] ? !on : on forKey:key];
+        if ([key isEqual:@"debugRecordings"] && !on)
+            history.active.debug = NO;
     }
     requestInput(Input(Preferences));
     if ([key isEqual:@"reset"] || [key isEqual:@"hudStyle"])
@@ -133,7 +198,25 @@ static Windows *windows;
             label(v, title, NSMakeRect(24, y + 5, 245, 21), 13, NO).textColor = NSColor.labelColor;
         NSControl *c = nil;
         NSRect rect = NSMakeRect(252, y, 216, 27);
-        if ([key isEqual:@"opacity"]) {
+        if ([key isEqual:@"personalDictionary"]) {
+            c = [NSButton buttonWithTitle:@"Edit dictionary…" target:self action:@selector(change:)];
+            rect.origin.x = 297;
+            rect.size.width = 171;
+        } else if ([key isEqual:@"clearRecordings"]) {
+            c = [NSButton buttonWithTitle:@"Delete recordings…" target:self action:@selector(change:)];
+            rect.origin.x = 297;
+            rect.size.width = 171;
+        } else if ([key isEqual:@"veduStatus"]) {
+            label(v, cleanupStatus(), NSMakeRect(194, y + 5, 272, 21), 12, NO).alignment = NSTextAlignmentRight;
+        } else if ([key isEqual:@"hudWidth"]) {
+            c = [NSSlider sliderWithValue:[prefs doubleForKey:key] minValue:348 maxValue:1200
+                                  target:self action:@selector(change:)];
+            c.continuous = YES;
+            rect.size.width = 146;
+            _widthValue = label(v, [NSString stringWithFormat:@"%.0f pt", c.doubleValue],
+                                NSMakeRect(401, y + 5, 65, 20), 13, NO);
+            _widthValue.alignment = NSTextAlignmentRight;
+        } else if ([key isEqual:@"opacity"]) {
             c = [NSSlider sliderWithValue:[prefs doubleForKey:opacityKey()]
                                  minValue:0
                                  maxValue:1
@@ -218,8 +301,34 @@ static Windows *windows;
     [self drawRows];
     [_rows.documentView scrollPoint:NSZeroPoint];
 }
+- (void)playTake:(RowButton *)button {
+    BOOL wasPlaying = [_playingID isEqual:button.entry.uid];
+    stopPlayback();
+    NSURL *url = [history.debugArchive recording:button.entry.uid];
+    if (!wasPlaying && url && phase == core_Phase_Idle) {
+        _playback = [[NSSound alloc] initWithContentsOfURL:url byReference:NO];
+        _playback.delegate = self;
+        if ([_playback play])
+            _playingID = button.entry.uid;
+        else
+            NSBeep();
+    }
+    [self drawRows];
+}
+- (void)sound:(NSSound *)sound didFinishPlaying:(BOOL)done {
+    mainAsync(if (self.playback == sound) stopPlayback());
+}
+- (void)revealTake:(RowButton *)button {
+    NSURL *url = [history.debugArchive recording:button.entry.uid];
+    if (url)
+        [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[url]];
+}
+- (void)toggleOriginal:(RowButton *)b {
+    b.entry.showOriginal = !b.entry.showOriginal;
+    [self drawRows];
+}
 - (void)copyRow:(RowButton *)b {
-    BOOL ok = copyText(b.entry.text);
+    BOOL ok = copyText(b.entry.showOriginal ? b.entry.original : b.entry.text);
     b.title = ok ? @"Copied" : @"Retry";
     after(1, b.title = @"Copy");
 }
@@ -254,7 +363,8 @@ static Windows *windows;
         y += 26;
     }
     for (Entry *e in history.entries) {
-        if (query.length && ![e.text localizedStandardContainsString:query])
+        if (query.length && ![e.text localizedStandardContainsString:query] &&
+            ![e.original localizedStandardContainsString:query])
             continue;
         if (!last || ![calendar isDate:last inSameDayAsDate:e.date]) {
             NSString *day = [calendar isDateInToday:e.date] ? @"Today"
@@ -278,9 +388,14 @@ static Windows *windows;
               NSMakeRect(13, 17, 82, 20), 12, NO);
         if (e.draft && !e.canceled)
             label(row, @"Draft", NSMakeRect(13, 39, 66, 18), 12, YES).textColor = redInk();
+        BOOL changed = e.original && ![e.original isEqual:e.text];
+        if (e.original) {
+            label(row, e.showOriginal ? @"Original" : e.dictionaryOnly ? @"Spelling" : @"Vedu", NSMakeRect(13, 39, 80, 18), 12, YES)
+                .textColor = redInk();
+        }
         NSString *text = e.canceled ? (e.error ? [NSString stringWithFormat:@"%@\n%@", e.error, e.text]
                                                : @"Dictation canceled")
-                                    : e.text;
+                                    : e.showOriginal ? e.original : e.text;
         NSTextField *body = [NSTextField wrappingLabelWithString:text];
         body.selectable = YES;
         body.font = [NSFont systemFontOfSize:15];
@@ -288,7 +403,24 @@ static Windows *windows;
         double height = ceil([body.cell cellSizeForBounds:NSMakeRect(0, 0, 415, CGFLOAT_MAX)].height) + 4;
         body.frame = NSMakeRect(99, 14, 415, height);
         [row addSubview:body];
-        row.frame = NSMakeRect(0, y, 650, MAX(70, height + 28));
+        BOOL recorded = [history.debugArchive recording:e.uid] != nil;
+        double rowHeight = MAX(changed ? 82 : 70, height + 28);
+        if (recorded) {
+            for (int index = 0; index < 2; index++) {
+                RowButton *link = [[RowButton alloc] initWithFrame:NSMakeRect(96 + 108 * index,
+                                                                             height + 20, 104, 23)];
+                link.entry = e;
+                link.bordered = NO;
+                link.alignment = NSTextAlignmentLeft;
+                link.target = self;
+                link.title = index ? @"Show files" : [_playingID isEqual:e.uid] ? @"Stop audio" : @"Play audio";
+                link.action = index ? @selector(revealTake:) : @selector(playTake:);
+                link.contentTintColor = redInk();
+                [row addSubview:link];
+            }
+            rowHeight = MAX(rowHeight, height + 54);
+        }
+        row.frame = NSMakeRect(0, y, 650, rowHeight);
         [v addSubview:row];
         RowButton *button = [[RowButton alloc] initWithFrame:NSMakeRect(518, 13, 84, 30)];
         button.bezelStyle = NSBezelStylePush;
@@ -300,6 +432,16 @@ static Windows *windows;
         if (e.canceled)
             button.contentTintColor = redInk();
         [row addSubview:button];
+        if (changed) {
+            RowButton *toggle = [[RowButton alloc] initWithFrame:NSMakeRect(516, 45, 88, 24)];
+            toggle.bordered = NO;
+            toggle.entry = e;
+            toggle.target = self;
+            toggle.action = @selector(toggleOriginal:);
+            toggle.title = e.showOriginal ? @"Cleaned" : @"Original";
+            toggle.contentTintColor = redInk();
+            [row addSubview:toggle];
+        }
         RowButton *trash = [[RowButton alloc] initWithFrame:NSMakeRect(609, 16, 24, 24)];
         trash.bordered = NO;
         trash.image = [NSImage imageWithSystemSymbolName:@"trash" accessibilityDescription:@"Delete"];
@@ -338,6 +480,16 @@ static Windows *windows;
     [_log makeKeyAndOrderFront:nil];
 }
 @end
+void stopPlayback(void) {
+    if (!windows.playback)
+        return;
+    windows.playback.delegate = nil;
+    [windows.playback stop];
+    windows.playback = nil;
+    windows.playingID = nil;
+    if (windows.log.visible)
+        [windows drawRows];
+}
 void setupWindows(void) {
     if (!windows)
         windows = [Windows new];
@@ -366,10 +518,21 @@ void recover(NSString *uid) {
 #ifdef BF_CHECKS
 void checkWindows(void) {
     setupWindows();
-    NSCAssert(fields.count == 15, @"settings form missing");
+    NSCAssert(fields.count == 25, @"settings form missing");
     windows.form = scroll(window(@"Settings", 498, 612), NSMakeRect(0, 0, 498, 612));
     [windows drawForm];
     NSCAssert(windows.form.documentView.subviews.count >= 20, @"settings controls missing");
+    NSSlider *width = nil;
+    for (NSView *view in windows.form.documentView.subviews)
+        if ([view.identifier isEqual:@"hudWidth"])
+            width = (NSSlider *)view;
+    NSCAssert(width.doubleValue == 640 && width.minValue == 348 && width.maxValue == 1200, @"width slider");
+    width.doubleValue = 880;
+    [width sendAction:width.action to:width.target];
+    [windows drawForm];
+    NSCAssert([windows.widthValue.stringValue isEqual:@"880 pt"] && [prefs doubleForKey:@"hudWidth"] == 880,
+              @"width should survive a settings reload");
+    [prefs removeObjectForKey:@"hudWidth"];
     windows.rows = scroll(window(@"History", 720, 600), NSMakeRect(0, 0, 677, 480));
     windows.query = [NSSearchField new];
     [windows drawRows];

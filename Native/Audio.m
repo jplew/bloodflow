@@ -1,6 +1,7 @@
 #import "Desktop.h"
 #import "tinyasr.h"
 #import <Accelerate/Accelerate.h>
+#import <mach/mach_time.h>
 
 static tinyasr_models *load(void) {
     NSString *dir = NSBundle.mainBundle.resourcePath;
@@ -166,7 +167,20 @@ int transcribe(NSString *path) {
     return 0;
 }
 
+// A tap can arrive after Fn with samples that were still buffered at Fn.
+// Host time is the start of the first frame, in the same clock as mach_absolute_time.
+AVAudioFrameCount framesBeforeStop(AVAudioFrameCount frames, double rate, AVAudioTime *time, uint64_t stop) {
+    if (!stop)
+        return frames;
+    if (!time.hostTimeValid || time.hostTime >= stop)
+        return 0;
+    double seconds = [AVAudioTime secondsForHostTime:stop - time.hostTime];
+    return (AVAudioFrameCount)MIN(frames, floor(seconds * rate));
+}
+
 @implementation Audio {
+    uint64_t _stopTime; // Decoder queue only
+    void (^_pendingFinish)(NSData *, NSString *); // Main thread only
     AVAudioEngine *_engine;
     dispatch_queue_t _queue;
     tinyasr_models *_model;
@@ -174,6 +188,7 @@ int transcribe(NSString *path) {
     NSMutableData *_take; // Retain the take across a stop followed immediately by Esc.
     int64_t _active;
     BOOL _tapped;
+    int64_t _recordingTicket;
     id _observer;
 }
 - (instancetype)init {
@@ -202,6 +217,7 @@ int transcribe(NSString *path) {
     if (!format.channelCount || !format.sampleRate || format.isInterleaved ||
         format.commonFormat != AVAudioPCMFormatFloat32)
         return NO;
+    _recordingTicket = ticket;
     _take = [NSMutableData data];
     __block BOOL ready = NO;
     dispatch_sync(_queue, ^{
@@ -209,6 +225,7 @@ int transcribe(NSString *path) {
             self->_model = load();
         self->_stream = [[Stream alloc] initWithModel:self->_model format:format];
         self->_stream.pcm = self->_take;
+        self->_stopTime = 0;
         self->_active = ticket;
         ready = self->_stream != nil;
     });
@@ -235,6 +252,15 @@ int transcribe(NSString *path) {
                             @autoreleasepool {
                                 if (a->_active != ticket || !a->_stream)
                                     return;
+                                if (a->_stopTime) {
+                                    AVAudioFrameCount keep = framesBeforeStop(copy.frameLength, format.sampleRate,
+                                                                            time, a->_stopTime);
+                                    if (keep < copy.frameLength)
+                                        mainAsync([a finishBufferedTake:ticket]);
+                                    if (!keep)
+                                        return;
+                                    copy.frameLength = keep;
+                                }
                                 float rms = 0;
                                 vDSP_rmsqv(copy.floatChannelData[0], 1, &rms, copy.frameLength);
                                 double level = fmin(1, fmax(0, (20 * log10(fmax(rms, .00001)) + 60) / 50));
@@ -260,7 +286,27 @@ int transcribe(NSString *path) {
                 }];
     return YES;
 }
+- (void)finishBufferedTake:(int64_t)ticket {
+    if (!_pendingFinish || ticket != _recordingTicket)
+        return;
+    void (^reply)(NSData *, NSString *) = _pendingFinish;
+    _pendingFinish = nil;
+    [self drain:reply finish:YES];
+}
 - (void)stop:(void (^)(NSData *, NSString *))completion finish:(BOOL)finish {
+    _pendingFinish = nil;
+    if (finish && _tapped && completion) {
+        uint64_t stop = mach_absolute_time();
+        int64_t ticket = _recordingTicket;
+        _pendingFinish = [completion copy];
+        dispatch_async(_queue, ^{ self->_stopTime = stop; });
+        // Don't hang on a disconnected device. A normal tap ends the wait earlier.
+        after(.16, [self finishBufferedTake:ticket]);
+        return;
+    }
+    [self drain:completion finish:finish];
+}
+- (void)drain:(void (^)(NSData *, NSString *))completion finish:(BOOL)finish {
     if (_observer)
         [NSNotificationCenter.defaultCenter removeObserver:_observer];
     _observer = nil;

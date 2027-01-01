@@ -27,6 +27,7 @@ mkdir -p "$resources" "$app/Contents/MacOS"
   "$blood" build core --release --emit staticlib --emit-header ../.build/v3/core.h -o ../.build/v3/core.a
 )
 cp Info.plist "$app/Contents/"
+cp Native/vedu.py "$resources/"
 cp .deps/asr/LICENSE "$resources/tinyasr-LICENSE"
 cp .deps/blood/{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} "$resources/"
 plutil -insert BloodflowSpeechModel -string "$speech" "$app/Contents/Info.plist"

@@ -8,8 +8,22 @@ This takes its cue from [Switchblade](https://github.com/anomalyco/switchblade/b
 
 1. AppKit waits for an event and passes it to Blood. The [keyboard router](../core/desktop.blood) and [gesture recognizer](../core/main.blood) handle the configured modifier taps. Blood issues a recording ticket and requests permission.
 2. The [driver](../Native/driver.blood) displays the HUD and starts capture. The [audio adapter](../Native/Audio.m) copies buffers onto a serial queue. Blood [assembles the transcript](../core/transcript.blood) and computes [waveform samples and Bézier curves](../core/motion.blood).
-3. On stop, the adapter snapshots the focused control. The [session](../core/session.blood) accepts a single completion with a matching ticket. The host saves the text, copies it and rechecks focus and clipboard version before delivery.
-4. Esc invalidates the ticket. The host drains the audio and saves the take for recovery. A second Esc dismisses Undo. The same SQLite schema and preference keys work across the three builds.
+3. On stop, the adapter snapshots the focused control. The audio adapter waits up to 160 ms for pending microphone buffers and uses host timestamps to retain only frames before the cutoff. The [session](../core/session.blood) accepts a single completion with a matching ticket. The host saves the text and rechecks focus before insertion. Both automatic delivery and ⌃⌘V use AXSelectedText or targeted Unicode keyboard events. The keyboard fallback converts line breaks and tabs to spaces in its outgoing text only. If insertion fails, the HUD offers an explicit Copy of the complete formatted transcript. Only explicit Copy actions write to the pasteboard.
+4. Esc invalidates the ticket. The host drains the audio and saves the take for recovery. A second Esc dismisses Undo. The optional cleanup layer adds an originals table keyed by dictation ID. Deleting the history entry deletes its original too.
+
+### Clipboard-free insertion
+
+When a field cannot accept AXSelectedText, Bloodflow sends at most 20 UTF-16 units per event. Some inputs reduce an event starting with a space to one Space keystroke. The sender moves the boundary to keep text from following a leading space in the same event. It preserves standalone spaces, checks focus between events and never invokes the destination's Paste command. The disposable editor in `scripts/test-paste.sh` reproduces this behavior. A delivery attempt in the debug report does not prove acceptance by the editor.
+
+### Optional cleanup
+
+Blood checks the microphone level and text revisions for each live update. A [pause](../core/desktop.blood) requires 480 ms of quiet and 250 ms without a text revision. The [live preview](../Native/Live.m) limits inference to the recent phrase and compares up to 48 words per version. A new hypothesis, a settings change or a session transition invalidates delayed edits. Only the label animates. Live suggestions never overwrite the raw checkpoint.
+
+After the decoder produces final text, Blood validates the recording ticket before requesting cleanup. With Vedu enabled the host checkpoints the raw text and retains the audio in memory until delivery or cancellation. A private pipe connects the [macOS service](../Native/Cleanup.m) to a [Python MLX worker](../Native/vedu.py) loaded from a local installation. The worker gets only final text, without clipboard contents or application context. Preview and final messages have separate IDs. A final request supersedes a pending preview and uses fresh input. The personal dictionary is applied locally before and after cleanup. A failed, late or rejected reply falls back to the original. Escape still invalidates the ticket. The worker runs with Hugging Face offline mode enabled.
+
+### Diagnosing omissions
+
+The [debug archive](../Native/DebugArchive.m) stores the same 16 kHz mono signed PCM used for recovery in a standard WAV container. A JSON file records the recognition and cleanup stages and the insertion route. Both files share the SQLite entry ID. The archive uses a separate serial queue, a seven-day expiry and a 100 MB budget. It leaves the recovery table alone. To rerun recognition on a saved file, use `.build/v3/Bloodflow.app/Contents/MacOS/Bloodflow --transcribe "/path/to/take.wav"`. This prints text locally and bypasses Vedu.
 
 ## Measured on Apple M3 Pro
 
@@ -31,7 +45,7 @@ Final transcripts matched exactly for all 73 [LibriSpeech sample clips](https://
 
 ## Reproduce
 
-Run in a logged-in Mac desktop session. The optional paste test focuses three disposable windows and uses private pasteboards. The HUD benchmark briefly displays the panel. The speech benchmark uses uv and downloads public speech samples.
+Run in a logged-in Mac desktop session. The optional paste test focuses disposable windows and checks that the clipboard change count stays constant. The HUD benchmark briefly displays the panel. The speech benchmark uses uv and downloads public speech samples.
 
 ```sh
 ./test.sh

@@ -12,6 +12,7 @@
     if (!(self = [super init]))
         return nil;
     _entries = [NSMutableArray array];
+    _debugArchive = [[DebugArchive alloc] initAt:folder];
     _unsaved = [NSMutableDictionary dictionary];
     _recovery = dispatch_queue_create("bloodflow.recover", DISPATCH_QUEUE_SERIAL);
     NSURL *file = [folder URLByAppendingPathComponent:@"History.sqlite"];
@@ -24,6 +25,8 @@
                      "PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;"
                      "CREATE TABLE IF NOT EXISTS dictations(id TEXT PRIMARY KEY, started REAL NOT NULL, "
                      "transcript TEXT NOT NULL, draft INTEGER NOT NULL);"
+                     "CREATE TABLE IF NOT EXISTS originals(id TEXT PRIMARY KEY REFERENCES "
+                     "dictations(id) ON DELETE CASCADE, transcript TEXT NOT NULL);"
                      "CREATE TABLE IF NOT EXISTS canceled_audio(id TEXT PRIMARY KEY REFERENCES "
                      "dictations(id) ON DELETE CASCADE, pcm BLOB NOT NULL);",
                      NULL, NULL, NULL) != SQLITE_OK) {
@@ -32,10 +35,17 @@
         _db = NULL;
         return self;
     }
+    if (sqlite3_table_column_metadata(_db, NULL, "originals", "dictionary_only", NULL, NULL,
+                                      NULL, NULL, NULL) != SQLITE_OK &&
+        sqlite3_exec(_db, "ALTER TABLE originals ADD COLUMN dictionary_only INTEGER NOT NULL DEFAULT 0",
+                     NULL, NULL, NULL) != SQLITE_OK) {
+        _warning = @"Dictionary history unavailable.";
+    }
     sqlite3_stmt *q = NULL;
     int result = sqlite3_prepare_v2(_db,
-                                    "SELECT id,started,transcript,draft,id IN (SELECT id FROM "
-                                    "canceled_audio) FROM dictations ORDER BY started DESC",
+                                    "SELECT d.id,started,d.transcript,draft,d.id IN (SELECT id FROM "
+                                    "canceled_audio),o.transcript,o.dictionary_only FROM dictations d LEFT JOIN "
+                                    "originals o ON o.id=d.id ORDER BY started DESC",
                                     -1, &q, NULL);
     if (result == SQLITE_OK) {
         while ((result = sqlite3_step(q)) == SQLITE_ROW) {
@@ -45,6 +55,9 @@
             e.text = @((const char *)sqlite3_column_text(q, 2));
             e.draft = sqlite3_column_int(q, 3);
             e.canceled = sqlite3_column_int(q, 4);
+            if (sqlite3_column_type(q, 5) == SQLITE_TEXT)
+                e.original = @((const char *)sqlite3_column_text(q, 5));
+            e.dictionaryOnly = sqlite3_column_int(q, 6);
             [_entries addObject:e];
         }
     }
@@ -76,6 +89,15 @@
               !sqlite3_bind_int(q, 4, e.draft) && sqlite3_step(q) == SQLITE_DONE;
     sqlite3_finalize(q);
     q = NULL;
+    if (ok && e.original && !e.draft) {
+        ok = !sqlite3_prepare_v2(_db, "INSERT INTO originals(id,transcript,dictionary_only) VALUES(?,?,?)", -1, &q, NULL) &&
+             !sqlite3_bind_text(q, 1, e.uid.UTF8String, -1, SQLITE_TRANSIENT) &&
+             !sqlite3_bind_text(q, 2, e.original.UTF8String, -1, SQLITE_TRANSIENT) &&
+             !sqlite3_bind_int(q, 3, e.dictionaryOnly) &&
+             sqlite3_step(q) == SQLITE_DONE;
+        sqlite3_finalize(q);
+        q = NULL;
+    }
     if (ok && pcm.length) {
         ok = !sqlite3_prepare_v2(_db, "INSERT INTO canceled_audio(id,pcm) VALUES(?,?)", -1, &q, NULL) &&
              !sqlite3_bind_text(q, 1, e.uid.UTF8String, -1, SQLITE_TRANSIENT) &&
@@ -96,6 +118,7 @@
     _active.date = NSDate.date;
     _active.text = @"";
     _active.draft = YES;
+    _active.debug = [prefs boolForKey:@"debugRecordings"];
 }
 - (void)checkpoint:(NSString *)text {
     if (!_active || !text.length || [text isEqual:_active.text])
@@ -191,6 +214,8 @@
             return;
         }
     }
+    stopPlayback();
+    [_debugArchive remove:uid];
     for (Entry *e in [_entries copy])
         if (!uid || [e.uid isEqual:uid]) {
             [_unsaved removeObjectForKey:e.uid];

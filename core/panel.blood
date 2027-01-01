@@ -15,12 +15,14 @@ pub struct Layout {
 }
 
 @export("bf_layout")
-pub fn layout(recording: bool, transcript: bool) -> Layout {
+pub fn layout(recording: bool, transcript: bool, preferred: f64, available: f64) -> Layout {
     if recording && !transcript {
         return Layout { width: 196.0, height: 50.0, corner: 15.0, wave_x: 15.5,
                         wave_y: 4.0, wave_width: 165.0, compact: true, buttons: false }
     }
-    Layout { width: 348.0, height: 84.0, corner: 24.0, wave_x: 76.5,
+    let requested = if recording { std.num.clamp(preferred, 348.0, 1200.0) } else { 348.0 }
+    let width = std.num.min(requested, available)
+    Layout { width, height: 84.0, corner: 24.0, wave_x: (width - 195.0) / 2.0,
              wave_y: 35.0, wave_width: 195.0, compact: false, buttons: recording }
 }
 
@@ -48,12 +50,21 @@ pub fn appearance(recording: bool, glass: bool, amount: f64, pulse: bool,
 }
 
 test "minimal recording expands for notices and Undo" {
-    let small = layout(true, false)
+    let small = layout(true, false, 900.0, 800.0)
     assert small.compact && !small.buttons
     assert small.wave_x * 2.0 + small.wave_width == small.width
-    let notice = layout(false, false)
+    let notice = layout(false, false, 900.0, 800.0)
     assert !notice.compact && !notice.buttons
-    assert layout(true, true).buttons
+    assert small.width == 196.0 && notice.width == 348.0
+}
+
+test "live transcript fits the screen and keeps the waveform centered" {
+    let wide = layout(true, true, 900.0, 800.0)
+    assert wide.buttons && wide.width == 800.0
+    assert wide.wave_x * 2.0 + wide.wave_width == wide.width
+    assert layout(true, true, 640.0, 1600.0).width == 640.0
+    assert layout(true, true, 0.0, 1600.0).width == 348.0
+    assert layout(true, true, 2000.0, 1600.0).width == 1200.0
 }
 
 test "system accessibility preferences override the recording theme" {

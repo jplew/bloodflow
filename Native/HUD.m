@@ -73,11 +73,13 @@ static id path(double *v, int n, double sx, double sy) {
     NSView *_glassHost, *_glass;
     CAShapeLayer *_back, *_mask;
     NSArray *_full, *_small, *_lift;
-    NSButton *_done, *_cancel, *_undo;
+    CGFloat _fullWidth;
+    NSButton *_done, *_cancel, *_noticeButton;
+    NSString *_offeredText;
     Drops *_drops;
     NSInteger _generation;
 }
-- (NSButton *)button:(NSString *)symbol x:(double)x input:(core_Input)action {
+- (NSButton *)button:(NSString *)symbol input:(core_Input)action {
     NSString *name = action == Input(Cancel) ? @"Discard recording" : @"Finish and paste";
     NSButton *b = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:symbol
                                                       accessibilityDescription:name]
@@ -85,7 +87,6 @@ static id path(double *v, int n, double sx, double sy) {
                                      action:@selector(click:)];
     b.tag = action;
     b.bordered = NO;
-    b.frame = NSMakeRect(x, 39, 34, 34);
     b.toolTip = name;
     b.contentTintColor = NSColor.whiteColor;
     b.wantsLayer = YES;
@@ -96,6 +97,10 @@ static id path(double *v, int n, double sx, double sy) {
     return b;
 }
 - (void)click:(id)sender {
+    if (sender == _noticeButton && _offeredText) {
+        copyWithNotice(_offeredText);
+        return;
+    }
     requestInput((core_Input)[sender tag]);
 }
 - (instancetype)init {
@@ -142,7 +147,6 @@ static id path(double *v, int n, double sx, double sy) {
     _back.contentsScale = _mask.contentsScale = _panel.backingScaleFactor;
     [_surface.layer insertSublayer:_back atIndex:0];
     _label = [NSTextField labelWithString:@""];
-    _label.frame = NSMakeRect(16, 12, 316, 19);
     _label.textColor = NSColor.whiteColor;
     _label.alignment = NSTextAlignmentCenter;
     _label.lineBreakMode = NSLineBreakByTruncatingHead;
@@ -154,28 +158,18 @@ static id path(double *v, int n, double sx, double sy) {
     [_surface addSubview:_label];
     _drops = [Drops new];
     [_surface addSubview:_drops];
-    _cancel = [self button:@"xmark" x:15 input:Input(Cancel)];
-    _done = [self button:@"checkmark" x:299 input:Input(Toggle)];
-    _undo = [NSButton buttonWithTitle:@"↶  Undo" target:self action:@selector(click:)];
-    _undo.frame = NSMakeRect(124, 38, 100, 34);
-    _undo.tag = Input(Undo);
-    _undo.bordered = NO;
-    _undo.contentTintColor = redInk();
-    _undo.hidden = YES;
-    [_surface addSubview:_undo];
-    NSMutableArray *full = [NSMutableArray array], *small = [NSMutableArray array],
-                   *lift = [NSMutableArray array];
-    core_Layout compact = bf_layout(true, false);
-    for (int i = 0; i <= 30; i++) {
-        core_Pose pose = bf_pose(i / 30. * .46);
-        double points[50];
-        bf_outline(&pose, points, 50);
-        [full addObject:path(points, 50, 1, 1)];
-        [small addObject:path(points, 50, compact.width / 348, compact.height / 84)];
-        [lift addObject:@(pose.lift)];
-    }
-    _full = full;
-    _small = small;
+    _cancel = [self button:@"xmark" input:Input(Cancel)];
+    _done = [self button:@"checkmark" input:Input(Toggle)];
+    _noticeButton = [NSButton buttonWithTitle:@"↶  Undo" target:self action:@selector(click:)];
+    _noticeButton.frame = NSMakeRect(84, 38, 180, 34);
+    _noticeButton.tag = Input(Undo);
+    _noticeButton.bordered = NO;
+    _noticeButton.contentTintColor = redInk();
+    _noticeButton.hidden = YES;
+    [_surface addSubview:_noticeButton];
+    NSMutableArray *lift = [NSMutableArray array];
+    for (int i = 0; i <= 30; i++)
+        [lift addObject:@(bf_pose(i / 30. * .46).lift)];
     _lift = lift;
     NSMenu *menu = [NSMenu new];
     menu.autoenablesItems = NO;
@@ -188,6 +182,8 @@ static id path(double *v, int n, double sx, double sy) {
     }
     _drops.menu = menu;
     _drops.toolTip = @"Click to switch layout · Right-click for waveform settings";
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(screenChanged:)
+                                              name:NSApplicationDidChangeScreenParametersNotification object:nil];
     [self refresh];
     [_panel.contentView layoutSubtreeIfNeeded];
     [_panel displayIfNeeded];
@@ -196,9 +192,36 @@ static id path(double *v, int n, double sx, double sy) {
 - (void)sample:(double)level {
     [_drops sample:level];
 }
+- (NSArray *)outlines:(core_Layout)plan {
+    // Extend the straight edges of the full HUD without stretching the corners.
+    double width = plan.compact ? 348 : plan.width;
+    NSMutableArray *frames = [NSMutableArray arrayWithCapacity:31];
+    for (int i = 0; i <= 30; i++) {
+        core_Pose pose = bf_pose(i / 30. * .46);
+        double points[50];
+        bf_outline(&pose, width, points, 50);
+        [frames addObject:path(points, 50, plan.width / width, plan.height / 84)];
+    }
+    return frames;
+}
+- (void)screenChanged:(NSNotification *)note {
+    if (_panel.visible)
+        [self refresh];
+}
 - (void)refresh {
+    [self refreshOnScreen:_panel.screen ?: NSScreen.mainScreen];
+}
+- (void)refreshOnScreen:(NSScreen *)screen {
     BOOL recording = _drops.recording;
-    core_Layout plan = bf_layout(recording, ![prefs boolForKey:@"compactHUD"]);
+    NSRect visible = screen.visibleFrame;
+    core_Layout plan = bf_layout(recording, ![prefs boolForKey:@"compactHUD"],
+                                 [prefs doubleForKey:@"hudWidth"], NSWidth(visible) - 20);
+    if (plan.compact && !_small)
+        _small = [self outlines:plan];
+    if (!plan.compact && plan.width != _fullWidth) {
+        _full = [self outlines:plan];
+        _fullWidth = plan.width;
+    }
     BOOL glass = ![[prefs stringForKey:@"hudStyle"] isEqual:@"Black"];
     NSWorkspace *ws = NSWorkspace.sharedWorkspace;
     core_Appearance theme =
@@ -208,9 +231,12 @@ static id path(double *v, int n, double sx, double sy) {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     double width = plan.width + 20;
-    if (NSWidth(_panel.frame) != width)
-        [_panel setFrame:NSMakeRect(NSMidX(_panel.frame) - width / 2, NSMinY(_panel.frame), width, plan.height + 28)
-         display:NO];
+    NSRect frame = NSMakeRect(NSMidX(visible) - width / 2, NSMinY(visible) + 22, width, plan.height + 28);
+    if (!NSEqualRects(_panel.frame, frame)) {
+        [_back removeAnimationForKey:@"flow"];
+        [_mask removeAnimationForKey:@"flow"];
+        [_panel setFrame:frame display:NO];
+    }
     _surface.frame = _glassHost.frame = NSMakeRect(10, 14, plan.width, plan.height);
     _back.frame = _mask.frame = _glass.frame = _surface.bounds;
     if (@available(macOS 26, *))
@@ -237,6 +263,9 @@ static id path(double *v, int n, double sx, double sy) {
     } else if (!theme.breathe)
         [_back removeAnimationForKey:@"breath"];
     _drops.frame = NSMakeRect(plan.wave_x, plan.wave_y, plan.wave_width, 40);
+    _label.frame = NSMakeRect(16, 12, plan.width - 32, 19);
+    _cancel.frame = NSMakeRect(15, 39, 34, 34);
+    _done.frame = NSMakeRect(plan.width - 49, 39, 34, 34);
     _label.hidden = plan.compact;
     _done.hidden = _cancel.hidden = !plan.buttons;
     _drops.centered = [[prefs stringForKey:@"waveMode"] isEqual:@"Center Out"];
@@ -251,22 +280,19 @@ static id path(double *v, int n, double sx, double sy) {
 - (void)show:(NSString *)text recording:(BOOL)recording {
     _generation++;
     _undoPending = NO;
-    _undo.hidden = YES;
+    _offeredText = nil;
+    _noticeButton.hidden = YES;
     _drops.hidden = NO;
     _label.stringValue = text;
     _label.font = [NSFont systemFontOfSize:recording ? 13 : 12 weight:NSFontWeightMedium];
     _drops.recording = recording;
     for (CALayer *layer in @[ _surface.layer, _glassHost.layer, _mask, _back ])
         [layer removeAllAnimations];
-    [self refresh];
     NSScreen *screen = NSScreen.mainScreen;
     for (NSScreen *s in NSScreen.screens)
         if (NSPointInRect(NSEvent.mouseLocation, s.frame))
             screen = s;
-    NSRect visible = screen.visibleFrame;
-    NSPoint origin = NSMakePoint(NSMidX(visible) - NSWidth(_panel.frame) / 2, NSMinY(visible) + 22);
-    if (!NSEqualPoints(_panel.frame.origin, origin))
-        [_panel setFrameOrigin:origin];
+    [self refreshOnScreen:screen];
     if (recording) {
         CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
         fade.fromValue = @0;
@@ -298,16 +324,29 @@ static id path(double *v, int n, double sx, double sy) {
 - (void)hide {
     _generation++;
     _undoPending = NO;
+    _offeredText = nil;
     [self finishing];
     [_panel orderOut:nil];
     _label.stringValue = @"";
 }
+- (BOOL)copyPending {
+    return _offeredText != nil;
+}
+- (void)offerCopy:(NSString *)message transcript:(NSString *)text {
+    [self notice:message undo:NO transcript:text];
+}
 - (void)notice:(NSString *)text undo:(BOOL)undo {
+    [self notice:text undo:undo transcript:nil];
+}
+- (void)notice:(NSString *)text undo:(BOOL)undo transcript:(NSString *)transcript {
     [self show:text recording:NO];
     _undoPending = undo;
-    _undo.hidden = !undo;
-    _drops.hidden = undo;
+    _offeredText = transcript;
+    BOOL actionable = undo || self.copyPending;
+    _noticeButton.title = undo ? @"↶  Undo" : @"Copy transcript";
+    _noticeButton.hidden = !actionable;
+    _drops.hidden = actionable;
     NSInteger generation = _generation;
-    after(undo ? 6 : 3, if (self->_generation == generation)[self hide]);
+    after(actionable ? 6 : 3, if (self->_generation == generation)[self hide]);
 }
 @end

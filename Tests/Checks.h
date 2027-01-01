@@ -1,3 +1,4 @@
+extern NSPasteboard *testPasteboard;
 void runChecks(void);
 void simulateAudio(int64_t ticket);
 void simulateFinish(int64_t ticket);

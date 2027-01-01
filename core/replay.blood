@@ -15,7 +15,7 @@ test "from a double tap to one deliverable transcript" {
     let ticket = session.ticket
     assert dispatch(mut session, .Permission, ticket) == .Start
     assert dispatch(mut session, .Ready, ticket) == .Show
-    assert layout(session.phase == .Listening, false).compact
+    assert layout(session.phase == .Listening, false, 640.0, 1200.0).compact
 
     assert dispatch(mut session, .Update, ticket) == .Preview
     assert apply(mut transcript, r#"[{"type":"partial","tail":[{"text":"Blood"},{"text":"flow"}]}]"#, mut text)

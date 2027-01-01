@@ -7,7 +7,7 @@ namespace core
 pub enum Input {
     None, Key, Toggle, Cancel, Escape, Granted, Denied, Preview, Result, Error,
     Timeout, Saved, Interrupted, Paste, Copy, History, Settings, Undo, Quit,
-    Preferences, Transcript, Scroll, Center, Shutdown
+    Preferences, Transcript, Scroll, Center, Shutdown, Recognized
 }
 
 @repr(C)
@@ -67,23 +67,58 @@ pub enum Focus { Text, Container, Window, Other }
 
 @repr(i32)
 @derive(Copy, Eq)
-pub enum PasteRoute { CopyOnly, Keyboard, Menu }
+pub enum PasteRoute { HistoryOnly, Insert, CheckMenu }
 
-// Ask the OS for the localized Paste command only for plausible containers.
+// An enabled Paste command is only a signal that a container accepts text.
 // Explicitly read-only and protected controls always veto insertion.
 @export("bf_paste_route")
 pub fn paste_route(focus: Focus, blocked: bool, writable: bool,
                    writable_value: bool, plain_window: bool) -> PasteRoute {
-    if blocked { return .CopyOnly }
-    if writable || (focus == .Text && writable_value) { return .Keyboard }
-    if focus is .Text | .Container || (focus == .Window && plain_window) { return .Menu }
-    .CopyOnly
+    if blocked { return .HistoryOnly }
+    if writable || (focus == .Text && writable_value) { return .Insert }
+    if focus is .Text | .Container || (focus == .Window && plain_window) { return .CheckMenu }
+    .HistoryOnly
 }
 
 test "a secure or read-only control vetoes paste even when settable" {
-    assert paste_route(.Text, true, true, true, false) == .CopyOnly
-    assert paste_route(.Text, false, false, true, false) == .Keyboard
-    assert paste_route(.Container, false, false, true, false) == .Menu
-    assert paste_route(.Window, false, false, false, false) == .CopyOnly
-    assert paste_route(.Other, false, false, false, false) == .CopyOnly
+    assert paste_route(.Text, true, true, true, false) == .HistoryOnly
+    assert paste_route(.Text, false, false, true, false) == .Insert
+    assert paste_route(.Container, false, false, true, false) == .CheckMenu
+    assert paste_route(.Window, false, false, false, false) == .HistoryOnly
+    assert paste_route(.Other, false, false, false, false) == .HistoryOnly
+}
+
+// Preview at most once per stable hypothesis, after a pause in microphone
+// activity. A recognition revision during silence gets its own settling time.
+@repr(C)
+pub struct Pause {
+    voice: f64 = 0.0
+    revision: f64 = 0.0
+    dirty: bool = false
+}
+
+@export("bf_pause")
+pub fn pause(mut state: Pause, now: f64, level: f64, revised: bool) -> bool {
+    if level >= 0.30 { state.voice = now }
+    if revised {
+        state.revision = now
+        state.dirty = true
+    }
+    if !state.dirty || now - state.voice < 0.48 || now - state.revision < 0.25 { return false }
+    state.dirty = false
+    true
+}
+
+test "pause cleanup waits for quiet and stable words without repeating" {
+    let p = Pause {}
+    assert !pause(mut p, 0.0, 0.0, false)
+    assert !pause(mut p, 1.0, 0.6, true)
+    assert !pause(mut p, 1.4, 0.1, false)
+    assert !pause(mut p, 1.5, 0.1, true)
+    assert pause(mut p, 1.8, 0.1, false)
+    assert !pause(mut p, 2.4, 0.0, false)
+    assert !pause(mut p, 2.5, 0.5, true)
+    assert !pause(mut p, 2.9, 0.4, false)
+    assert !pause(mut p, 3.1, 0.0, false)
+    assert pause(mut p, 3.4, 0.1, false)
 }

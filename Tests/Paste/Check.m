@@ -5,11 +5,21 @@ int main(void) {
             puts("This optional integration test needs Accessibility.");
             return 2;
         }
-        for (NSString *mode in @[ @"field", @"container", @"empty" ]) {
-            NSPasteboard *board = [NSPasteboard pasteboardWithUniqueName];
+        for (NSString *mode in @[ @"field", @"caret", @"container", @"multiline", @"plainLines", @"empty", @"secure" ]) {
+            NSInteger version = NSPasteboard.generalPasteboard.changeCount;
+            NSString *text = @"Bloodflow test 1234🩸 café 你好 — a longer selection replacement.";
+            if ([mode isEqual:@"multiline"] || [mode isEqual:@"plainLines"])
+                text = @"Paragraph one.\n\nParagraph two.\r\nNext line.\tTabbed.\u2028Last line.";
+            if ([mode isEqual:@"container"]) {
+                // Force consecutive space-prefixed events in the old 20-unit grouping.
+                NSString *prefix = @"12345678901234567890 1234567890123456789  repeated spaces "
+                                   @"and a long run                     followed by more text. ";
+                text = [[prefix stringByAppendingString:text] stringByPaddingToLength:460
+                    withString:@" ordered words in a longer message." startingAtIndex:0];
+            }
             NSTask *editor = [NSTask new];
             editor.executableURL = [NSURL fileURLWithPath:@".build/v3/PasteEditor"];
-            editor.arguments = @[ mode, board.name ];
+            editor.arguments = @[ mode, text ];
             if (![editor launchAndReturnError:nil])
                 return 1;
             // Wait for the child, then give its responder chain a turn to settle.
@@ -25,15 +35,20 @@ int main(void) {
             }
             BOOL active = target && NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier ==
                                         editor.processIdentifier;
-            [board setString:@"Bloodflow paste test" forType:NSPasteboardTypeString];
-            BOOL sent = active && [target paste:board version:board.changeCount];
+            BOOL sent = active && [target insertText:text interrupted:^{ exit(1); }];
+            while (editor.running)
+                [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.02]];
             [editor waitUntilExit];
-            [board releaseGlobally];
-            if (!active || editor.terminationStatus || sent == [mode isEqual:@"empty"]) {
+            if (NSPasteboard.generalPasteboard.changeCount != version) {
+                fprintf(stderr, "Clipboard changed during %s test\n", mode.UTF8String);
+                return 1;
+            }
+            BOOL blocked = [mode isEqual:@"empty"] || [mode isEqual:@"secure"];
+            if (!active || editor.terminationStatus || sent == blocked) {
                 fprintf(stderr, "Paste check failed %s focus=%d sent=%d exit=%d\n", mode.UTF8String, active, sent, editor.terminationStatus);
                 return 1;
             }
-            printf("Passed %s\n", mode.UTF8String);
+            printf("Passed %s with untouched clipboard\n", mode.UTF8String);
         }
         return 0;
     }

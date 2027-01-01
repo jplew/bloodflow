@@ -15,11 +15,13 @@ extern service Mac {
     fn label(text: [u8]) = "mac_label"
     fn preview(level: f64) = "mac_preview"
     fn finish(ticket: i64, seconds: f64) = "mac_finish"
+    fn cleanup(ticket: i64, seconds: f64) = "mac_cleanup"
     fn stop(discard: bool, reset: bool) -> bool = "mac_stop"
     fn save(ticket: i64) = "mac_save"
     fn undo(show: bool) = "mac_undo"
     fn hide() = "mac_hide"
     fn notice(text: [u8]) = "mac_notice"
+    fn offer_copy(message: [u8]) = "mac_offer_copy"
     fn deliver(previous: bool) -> i32 = "mac_deliver"
     fn control(input: Input) = "mac_control"
     fn shutdown() = "mac_shutdown"
@@ -34,6 +36,16 @@ priv fn settings() needs { Mac } {
     Mac.field("Breathing edge while listening", "breathingEdge", "")
     Mac.field("Waveform", "waveMode", "Scrolling|Center Out")
     Mac.field("Show live transcript", "compactHUD", "")
+    Mac.field("Transcript width", "hudWidth", "")
+    Mac.field("Dictation cleanup", "", "")
+    Mac.field("Vedu Scribe · English", "veduEnabled", "")
+    Mac.field("Clean up during pauses", "liveCleanup", "")
+    Mac.field("Highlight live corrections", "showCorrections", "")
+    Mac.field("Personal dictionary", "personalDictionary", "")
+    Mac.field("Local model", "veduStatus", "")
+    Mac.field("Debug recordings", "", "")
+    Mac.field("Save completed dictations locally", "debugRecordings", "")
+    Mac.field("Keep up to 7 days · 100 MB", "clearRecordings", "")
     Mac.field("Keyboard shortcuts", "", "")
     Mac.field("Start dictation", "start", "")
     Mac.field("Finish and paste", "finish", "")
@@ -62,10 +74,11 @@ priv fn menu(phase: Phase) needs { Mac } {
 priv fn deliver(previous: bool) needs { Mac } {
     match Mac.deliver(previous) {
         0 => Mac.hide()
-        1 => Mac.notice("Transcript copied")
-        2 => Mac.notice("Copied · Enable Accessibility to paste")
+        1 => Mac.offer_copy("Not inserted · In History · ⌃⌘V to retry")
+        2 => Mac.offer_copy("In History · Enable Accessibility to insert")
         3 => Mac.notice("No transcript yet")
-        _ => Mac.notice("Copy failed. Use Dictation History.")
+        4 => Mac.offer_copy("Not inserted · Saved in Dictation History")
+        _ => Mac.notice("See Dictation History.")
     }
 }
 
@@ -109,6 +122,10 @@ priv fn handle(mut s: Session, input: Input, msg: Message) needs { Mac } {
         .Escape => dispatch(mut s, .Escape, id)
         .Granted => dispatch(mut s, .Permission, msg.ticket)
         .Preview => dispatch(mut s, .Update, msg.ticket)
+        .Recognized => {
+            if msg.ticket == id && s.phase == .Finishing { Mac.cleanup(id, 2.0) }
+            return
+        }
         .Result => dispatch(mut s, .Delivered, msg.ticket)
         .Timeout => dispatch(mut s, .Timeout, msg.ticket)
         .Saved => dispatch(mut s, .Drained, msg.ticket)

@@ -1,16 +1,29 @@
 #import <AppKit/AppKit.h>
 
 static NSString *mode;
-static NSPasteboard *board;
+static NSMutableString *received;
+@interface TestWindow : NSWindow
+@end
+@implementation TestWindow
+- (void)keyDown:(NSEvent *)event {
+    if (!([mode isEqual:@"container"] || [mode isEqual:@"plainLines"]) || event.modifierFlags & NSEventModifierFlagCommand)
+        exit(1);
+    // Simulate an editor that misses updates posted within a single frame.
+    static NSTimeInterval last;
+    if (event.timestamp - last < .016)
+        exit(2);
+    last = event.timestamp;
+    // Some terminal inputs consume a space-prefixed event as just Space.
+    NSString *chars = event.characters;
+    [received appendString:[chars hasPrefix:@" "] ? @" " : chars];
+}
+@end
 @interface Editor : NSTextView
 @end
 @implementation Editor
 - (void)paste:(id)sender {
-    if ([mode isEqual:@"container"])
-        self.string = [board stringForType:NSPasteboardTypeString] ?: @"";
-    else
-        [self readSelectionFromPasteboard:board];
-    exit(![mode isEqual:@"empty"] && [self.string isEqual:@"Bloodflow paste test"] ? 0 : 1);
+    // Automatic insertion must never invoke Paste.
+    exit(1);
 }
 @end
 int main(int argc, char **argv) {
@@ -20,12 +33,13 @@ int main(int argc, char **argv) {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
         mode = @(argv[1]);
-        board = [NSPasteboard pasteboardWithName:@(argv[2])];
+        received = [NSMutableString new];
+        NSString *text = [@(argv[2]) precomposedStringWithCanonicalMapping];
         NSMenu *menu = [NSMenu new], *commands = [NSMenu new];
         [menu addItemWithTitle:@"Edit" action:NULL keyEquivalent:@""].submenu = commands;
         NSMenuItem *paste = [commands addItemWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@"v"];
         NSApp.mainMenu = menu;
-        NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 320, 80)
+        NSWindow *w = [[TestWindow alloc] initWithContentRect:NSMakeRect(0, 0, 320, 80)
                                                   styleMask:NSWindowStyleMaskTitled
                                                     backing:NSBackingStoreBuffered
                                                       defer:NO];
@@ -34,19 +48,36 @@ int main(int argc, char **argv) {
         w.contentView = editor;
         [w center];
         [w makeKeyAndOrderFront:nil];
-        if ([mode isEqual:@"field"])
+        BOOL replace = [mode isEqual:@"field"], caret = [mode isEqual:@"caret"] || [mode isEqual:@"multiline"];
+        BOOL keyboard = [mode isEqual:@"container"] || [mode isEqual:@"plainLines"];
+        NSSecureTextField *secure = nil;
+        if (replace || caret) {
             [w makeFirstResponder:editor];
-        else {
+            editor.string = replace ? @"before replace after" : @"before  after";
+            editor.selectedRange = NSMakeRange(7, replace ? 7 : 0);
+        } else if ([mode isEqual:@"secure"]) {
+            secure = [[NSSecureTextField alloc] initWithFrame:w.contentView.bounds];
+            w.contentView = secure;
+            [w makeFirstResponder:secure];
+        } else {
             editor.editable = NO;
             editor.selectable = NO;
             [w makeFirstResponder:nil];
             commands.autoenablesItems = NO;
             paste.target = editor;
-            paste.enabled = [mode isEqual:@"container"];
+            paste.enabled = keyboard;
         }
         [NSApp activateIgnoringOtherApps:YES];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 4 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-            exit([mode isEqual:@"empty"] ? 0 : 1);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, [mode isEqual:@"container"] ? 2 * NSEC_PER_SEC : NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            NSString *expected = (replace || caret) ? [NSString stringWithFormat:@"before %@ after", text]
+                                 : [mode isEqual:@"plainLines"] ? @"Paragraph one. Paragraph two. Next line. Tabbed. Last line."
+                                 : [mode isEqual:@"container"] ? text : @"";
+            NSString *actual = secure ? secure.stringValue : keyboard ? received : editor.string;
+            if (![actual isEqual:expected]) {
+                NSLog(@"Expected %@, got %@", expected, actual);
+                exit(1);
+            }
+            exit(0);
         });
         [NSApp run];
         return 1;

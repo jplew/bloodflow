@@ -153,9 +153,10 @@ priv fn curve(mut points: [f64], at: u64, a: f64, b: f64, c: f64, d: f64, x: f64
 }
 
 @export("bf_outline")
-pub fn outline(p: Pose, mut path: [f64]) {
+pub fn outline(p: Pose, width: f64, mut path: [f64]) {
     let l = p.dx
-    let r = 348.0 - l
+    let r = width - l
+    let inset = width * (120.0 / 348.0)
     let b = p.dy
     let t = 84.0 - b
     let w = p.ripple
@@ -163,11 +164,11 @@ pub fn outline(p: Pose, mut path: [f64]) {
     let k = a*0.44
     path[0] = l+a
     path[1] = b
-    curve(mut path, 2, 120.0, b-w, 228.0, b+w, r-a, b)
+    curve(mut path, 2, inset, b-w, width-inset, b+w, r-a, b)
     curve(mut path, 8, r-k, b, r, b+k, r, b+a)
     curve(mut path, 14, r, b+a, r, t-a, r, t-a)
     curve(mut path, 20, r, t-k, r-k, t, r-a, t)
-    curve(mut path, 26, 228.0, t+w, 120.0, t-w, l+a, t)
+    curve(mut path, 26, width-inset, t+w, inset, t-w, l+a, t)
     curve(mut path, 32, l+k, t, l, t-k, l, t-a)
     curve(mut path, 38, l, t-a, l, b+a, l, b+a)
     curve(mut path, 44, l, b+k, l+k, b, l+a, b)
@@ -190,7 +191,8 @@ test "ink paths close at every keyframe" {
     let path = [0.0f64; 50]
     for i in 0u64..31 {
         let p = pose(i.to_f64() * 0.46 / 30.0)
-        outline(p, mut path)
+        outline(p, 960.0, mut path)
+        assert path[12] == 960.0 - p.dx
         assert path[0] == path[48] && path[1] == path[49]
         let d = drop_shape(i.to_f64()/30.0, 20.0)
         ink(d, 6.0, mut path)

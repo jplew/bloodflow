@@ -6,6 +6,7 @@ HUD *hud;
 core_Phase phase;
 static Audio *audio;
 static Target *destination;
+static NSData *finishingPCM; // Esc can still recover the take while cleanup runs.
 static NSStatusItem *status;
 static NSMenu *menu;
 static EventHotKeyRef hotkey;
@@ -168,14 +169,32 @@ BOOL shortcutAvailable(void) {
     return hotkey != NULL;
 }
 
+// Only explicit Copy actions may change the system pasteboard.
+BOOL copyText(NSString *text) {
+    if (!text.length)
+        return NO;
+#ifdef BF_CHECKS
+    NSPasteboard *board = testPasteboard;
+#else
+    NSPasteboard *board = NSPasteboard.generalPasteboard;
+#endif
+    [board clearContents];
+    return [board setString:text forType:NSPasteboardTypeString];
+}
+
+void copyWithNotice(NSString *text) {
+    BOOL copied = copyText(text);
+    if (phase == core_Phase_Idle)
+        [hud notice:copied ? @"Transcript copied" : @"Copy failed · See Dictation History" undo:NO];
+}
+
 @interface Desktop : NSObject <NSMenuDelegate, NSApplicationDelegate>
 @end
 static Desktop *desktop;
 @implementation Desktop
 - (void)command:(NSMenuItem *)item {
     if (item.representedObject) {
-        if (copyText([item.representedObject text]) && phase == core_Phase_Idle)
-            [hud notice:@"Transcript copied" undo:NO];
+        copyWithNotice([item.representedObject text]);
         return;
     }
     requestInput((core_Input)item.tag);
@@ -226,6 +245,7 @@ static Desktop *desktop;
 
 void mac_phase(core_Phase value) {
     @autoreleasepool {
+        resetPreview();
         phase = value;
         [menu removeAllItems];
         BOOL active = value != core_Phase_Idle;
@@ -275,6 +295,7 @@ void mac_authorize(int64_t ticket) {
 }
 bool mac_begin(int64_t ticket) {
     @autoreleasepool {
+        stopPlayback();
 #ifdef BF_CHECKS
         simulateAudio(ticket);
 #else
@@ -286,6 +307,7 @@ bool mac_begin(int64_t ticket) {
         }
 #endif
         [history begin];
+        configureCleanup();
         return true;
     }
 }
@@ -306,22 +328,27 @@ void mac_preview(double level) {
         NSString *text = payload;
         if (text.length) {
             [history checkpoint:text];
-            hud.label.stringValue = [text stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+            updatePreview(text, level, CACurrentMediaTime());
         }
     }
 }
 void mac_finish(int64_t ticket, double seconds) {
     @autoreleasepool {
 #ifdef BF_CHECKS
+        finishingPCM = [NSData dataWithContentsOfFile:@".build/v3/recover.pcm"];
         simulateFinish(ticket);
         return;
 #endif
         destination = [Target focused];
         [hud finishing];
-        after(seconds, post(Input(Timeout), ticket, nil, 0));
+        Entry *entry = history.active;
+        after(seconds, if (history.active == entry && !finishingPCM) post(Input(Timeout), ticket, nil, 0));
         [audio
               stop:^(NSData *pcm, NSString *text) {
-                  post(text.length ? Input(Result) : Input(Error), ticket,
+                  if (history.active != entry)
+                      return;
+                  finishingPCM = pcm;
+                  post(text.length ? Input(Recognized) : Input(Error), ticket,
                        text.length ? text
                        : text      ? @"No speech detected"
                                    : @"Recognition failed",
@@ -330,9 +357,38 @@ void mac_finish(int64_t ticket, double seconds) {
             finish:YES];
     }
 }
+void mac_cleanup(int64_t ticket, double seconds) {
+    @autoreleasepool {
+        NSString *raw = payload;
+        Entry *entry = history.active;
+        if (entry.debug)
+            entry.preview = entry.text;
+        NSString *input = applyDictionary(raw);
+        void (^finish)(NSString *) = ^(NSString *result) {
+            if (entry != history.active)
+                return;
+            NSString *final = finishSpelling(input, result);
+            if (result.length || ![final isEqual:raw])
+                entry.original = raw;
+            entry.dictionaryOnly = !result.length && entry.original != nil;
+            if (entry.debug)
+                entry.veduText = result;
+            post(Input(Result), ticket, final, 0);
+        };
+        if (![prefs boolForKey:@"veduEnabled"]) {
+            finish(nil);
+            return;
+        }
+        [history checkpoint:raw];
+        hud.label.stringValue = @"Cleaning up…";
+        cleanTranscript(input, seconds, finish);
+    }
+}
 bool mac_stop(bool discard, bool reset) {
     @autoreleasepool {
         destination = nil;
+        cancelCleanup();
+        finishingPCM = nil;
         [audio stop:nil finish:NO];
         if (reset) {
             audio = [Audio new];
@@ -350,7 +406,11 @@ bool mac_stop(bool discard, bool reset) {
 void mac_save(int64_t ticket) {
     @autoreleasepool {
         destination = nil;
+        cancelCleanup();
+        NSData *finalAudio = finishingPCM;
+        finishingPCM = nil;
         Entry *entry = [history detach];
+        entry.original = nil;
         [hud hide];
         hud.undoPending = YES;
         draining++;
@@ -362,7 +422,7 @@ void mac_save(int64_t ticket) {
 #endif
         [audio
               stop:^(NSData *pcm, NSString *text) {
-                  BOOL saved = [history save:entry pcm:pcm];
+                  BOOL saved = [history save:entry pcm:finalAudio ?: pcm];
                   post(Input(Saved), ticket, saved ? entry.uid : nil, 0);
                   draining--;
               }
@@ -371,7 +431,7 @@ void mac_save(int64_t ticket) {
 }
 void mac_undo(bool show) {
     @autoreleasepool {
-        if (!hud.undoPending)
+        if (!hud.undoPending && (show || !hud.copyPending))
             return;
         if (!show) {
             [hud hide];
@@ -392,25 +452,54 @@ void mac_notice(const uint8_t *bytes, size_t n) {
         [hud notice:n ? string(bytes, n) : payload undo:NO];
     }
 }
+void mac_offer_copy(const uint8_t *bytes, size_t n) {
+    @autoreleasepool {
+        [hud offerCopy:string(bytes, n) transcript:history.last];
+    }
+}
 int32_t mac_deliver(bool previous) {
     @autoreleasepool {
         Target *to = testing ? nil : previous ? [Target focused] : destination;
         destination = nil;
         NSString *text = previous ? history.last : payload;
-        if (!previous)
+        Entry *entry = history.active;
+        NSData *recording = nil;
+        if (!previous) {
+            if (entry.debug && [prefs boolForKey:@"debugRecordings"])
+                recording = finishingPCM;
+            finishingPCM = nil;
             [history finish:text];
+        }
         if (!text.length)
             return 3;
+        BOOL inserted = [to insertText:text interrupted:^{
+            if (phase == core_Phase_Idle)
+                [hud offerCopy:@"Insertion stopped · Full text in History" transcript:text];
+        }];
+        if (recording.length) {
+            NSString *delivery = !inserted ? @"history" : to.usedKeys ? @"keyboard" : @"accessibility";
+            NSDictionary *trace = @{
+                @"started": @(entry.date.timeIntervalSince1970),
+                @"durationSeconds": @(recording.length / 32000.0),
+                @"model": [NSBundle.mainBundle objectForInfoDictionaryKey:@"BloodflowSpeechModel"] ?: @"",
+                @"lastPreview": entry.preview ?: @"",
+                @"raw": entry.original ?: text,
+                @"vedu": entry.veduText ?: NSNull.null,
+                @"final": text,
+                @"deliveryAttempt": delivery,
+                @"keyboardFlattened": @(to.usedKeys && to.flattened)
+            };
+            [history.debugArchive save:entry.uid pcm:recording trace:trace];
+        }
+        entry.preview = entry.veduText = nil;
 #ifdef BF_CHECKS
         checkDelivery(text, previous);
-        return 0;
 #endif
-        if (!copyText(text))
-            return 4;
-        NSPasteboard *board = NSPasteboard.generalPasteboard;
-        if ([to paste:board version:board.changeCount])
+        if (inserted)
             return 0;
-        return AXIsProcessTrusted() ? 1 : 2;
+        if (!AXIsProcessTrusted())
+            return 2;
+        return shortcutAvailable() ? 1 : 4;
     }
 }
 void mac_control(core_Input input) {
@@ -423,7 +512,7 @@ void mac_control(core_Input input) {
             showSettings();
             break;
         case Input(Copy):
-            copyText(history.last);
+            copyWithNotice(history.last);
             break;
         case Input(Undo):
             if (hud.undoPending && undoID) {
@@ -433,6 +522,7 @@ void mac_control(core_Input input) {
             }
             break;
         case Input(Transcript):
+            resetPreview();
             [prefs setBool:![prefs boolForKey:@"compactHUD"] forKey:@"compactHUD"];
             [hud refresh];
             reloadWindows();
@@ -444,6 +534,8 @@ void mac_control(core_Input input) {
             reloadWindows();
             break;
         case Input(Preferences):
+            resetPreview();
+            configureCleanup();
             [hud refresh];
             break;
         }
@@ -452,6 +544,8 @@ void mac_control(core_Input input) {
 void mac_shutdown(void) {
     @autoreleasepool {
         [hud hide];
+        shutdownCleanup();
+        [history.debugArchive flush];
         NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:5];
         while (draining && deadline.timeIntervalSinceNow > 0)
             [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.01]];
@@ -478,12 +572,16 @@ bool mac_boot(void) {
         NSApp.delegate = desktop;
         [NSApp finishLaunching];
         [prefs registerDefaults:@{
+            @"liveCleanup" : @YES,
+            @"showCorrections" : @YES,
+            @"hudWidth" : @640,
             @"glassOpacity" : @.68,
             @"blackOpacity" : @.97,
             @"breathingEdge" : @YES,
             @"waveMode" : @"Scrolling",
             @"hudStyle" : @"Liquid Glass"
         }];
+        setDictionary([prefs stringForKey:@"personalDictionary"] ?: @"");
         events = [NSMutableArray array];
         hud = [HUD new];
         menu = [NSMenu new];
@@ -502,6 +600,7 @@ bool mac_boot(void) {
         history = [[History alloc] initAt:[root URLByAppendingPathComponent:@"Bloodflow"]];
         audio = [Audio new];
         [audio warm];
+        configureCleanup();
         status = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
         status.menu = menu;
         registerKey();
@@ -512,7 +611,7 @@ bool mac_boot(void) {
         [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown
                                               handler:^NSEvent *(NSEvent *e) {
                                                   if (e.keyCode == 53 &&
-                                                      (hud.undoPending || phase != core_Phase_Idle)) {
+                                                      (hud.undoPending || hud.copyPending || phase != core_Phase_Idle)) {
                                                       keyboard(e);
                                                       return nil;
                                                   }
