@@ -1,0 +1,95 @@
+namespace core
+
+@repr(C)
+pub struct Gesture {
+    pressed: i64
+    released: i64
+}
+
+// A negative edge interrupts a gesture (another key or a modifier chord).
+// Evaluate on release so Fn shortcuts and long holds never start recording.
+@export("bf_tap")
+pub fn tap(mut g: Gesture, edge: i32, now: i64, single: bool) -> bool {
+    if edge < 0 {
+        g.pressed = 0
+        g.released = 0
+        return false
+    }
+    if edge == 1 {
+        if g.pressed == 0 { g.pressed = now }
+        return false
+    }
+    let start = g.pressed
+    g.pressed = 0
+    let last = g.released
+    g.released = 0
+    if start == 0 || now < start || now - start > 300 { return false }
+    if single { return true }
+    if last > 0 && start >= last && now - last <= 450 { return true }
+    g.released = now
+    false
+}
+
+// States: idle, starting, listening, finishing.
+// Events: toggle, ready, cancel, delivered. Ignore toggles while draining.
+@export("bf_next")
+pub fn next_state(state: i32, event: i32) -> i32 {
+    if event == 2 { return 0 }
+    if state == 0 && event == 0 { return 1 }
+    if state == 1 && event == 1 { return 2 }
+    if state == 1 && event == 0 { return 0 }
+    if state == 2 && event == 0 { return 3 }
+    if state == 3 && event == 3 { return 0 }
+    state
+}
+
+test "double tap fires once and a chord cancels the pair" {
+    let g = Gesture { pressed: 0, released: 0 }
+    assert !tap(mut g, 1, 100, false)
+    assert !tap(mut g, 0, 170, false)
+    assert !tap(mut g, 1, 240, false)
+    assert tap(mut g, 0, 310, false)
+    assert !tap(mut g, 1, 350, false)
+    assert !tap(mut g, 0, 400, false)
+    assert !tap(mut g, 1, 420, false)
+    assert !tap(mut g, -1, 440, false)
+    assert !tap(mut g, 0, 470, false)
+}
+
+test "ignore slow pairs and long holds" {
+    let g = Gesture { pressed: 0, released: 0 }
+    assert !tap(mut g, 1, 100, false)
+    assert !tap(mut g, 0, 180, false)
+    assert !tap(mut g, 1, 800, false)
+    assert !tap(mut g, 0, 850, false)
+    assert !tap(mut g, 1, 890, false)
+    assert !tap(mut g, 0, 1250, false)
+}
+
+test "finish once and ignore stale callbacks" {
+    assert next_state(0, 0) == 1
+    assert next_state(1, 1) == 2
+    assert next_state(2, 0) == 3
+    assert next_state(3, 0) == 3
+    assert next_state(3, 3) == 0
+    assert next_state(2, 2) == 0
+    assert next_state(0, 1) == 0
+}
+
+test "single tap finishes on release without seeding a new double tap" {
+    let g = Gesture { pressed: 0, released: 0 }
+    assert !tap(mut g, 1, 100, true)
+    assert tap(mut g, 0, 180, true)
+    assert !tap(mut g, 1, 210, false)
+    assert !tap(mut g, 0, 260, false)
+}
+
+test "single tap ignores shortcuts, unmatched releases and long holds" {
+    let g = Gesture { pressed: 0, released: 0 }
+    assert !tap(mut g, 0, 90, true)
+    assert !tap(mut g, 1, 100, true)
+    assert !tap(mut g, -1, 120, true)
+    assert !tap(mut g, 0, 160, true)
+    assert !tap(mut g, 1, 200, true)
+    assert !tap(mut g, 0, 550, true)
+}
