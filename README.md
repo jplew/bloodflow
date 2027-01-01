@@ -16,7 +16,7 @@ Say **“Let's ship on Thursday. Sorry, Friday.”** Pause for a beat. With [loc
 
 - **Offline English dictation.** [tinyasr](https://github.com/dkaraush/tinyasr) streams text as you speak. After setup, you can turn off Wi-Fi and keep going. No account, API key, word cap or subscription.
 - **A way back when focus moves.** Click the field you meant to use and press **⌃⌘V**. Search Dictation History for older text. Hit **Esc** by accident? Click **Undo** or recover the recording later.
-- **Your vocabulary.** Teach the personal dictionary that “blood flow” means “Bloodflow”. It works in the live preview and final text, even with cleanup off.
+- **Your vocabulary.** Teach the personal dictionary that “blood flow” means “Bloodflow”. Use Settings or let your agent run [`bloodflow learn Bloodflow "blood flow"`](docs/guide.md#dictionary-cli). It works in the live preview and final text, even with cleanup off.
 - **A HUD you can tune.** Watch the red drops scroll or ripple from the center. Resize the transcript, switch to glass, or hide the words and keep just the waveform.
 
 ## What it costs to run

@@ -4,8 +4,11 @@
 // Compile literal matches once. Longest first and one pass prevent cascades.
 static NSRegularExpression *pattern;
 static NSDictionary<NSString *, NSString *> *spellings;
+static NSString *compiledSource;
 
 NSString *setDictionary(NSString *source) {
+    if ([source isEqual:compiledSource])
+        return nil;
     NSMutableDictionary *map = [NSMutableDictionary dictionary];
     NSCharacterSet *space = NSCharacterSet.whitespaceAndNewlineCharacterSet;
     for (NSString *line in [source componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]) {
@@ -39,6 +42,7 @@ NSString *setDictionary(NSString *source) {
         return @"Could not load this dictionary.";
     spellings = [map copy];
     pattern = keys.count ? compiled : nil;
+    compiledSource = [source copy];
     return nil;
 }
 

@@ -2,6 +2,7 @@
 #import "Checks.h"
 #include <assert.h>
 NSUserDefaults *testDefaults;
+NSString *testSuite;
 NSPasteboard *testPasteboard;
 static NSURL *folder;
 static int deliveries, starts;
@@ -60,6 +61,45 @@ static void testDebugArchive(NSData *pcm) {
     assert(![archive recording:uid] && [history.last isEqual:@"First."]);
     assert([[history audio:history.entries.firstObject.uid] isEqual:pcm]);
     puts("Passed exact debug WAV, trace, expiry, size limit and isolated deletion");
+}
+static NSTask *dictionaryTask(NSArray *arguments) {
+    NSTask *task = [NSTask new];
+    task.executableURL = NSBundle.mainBundle.executableURL;
+    task.arguments = [@[@"--cli"] arrayByAddingObjectsFromArray:arguments];
+    task.environment = @{@"BF_TEST_SUITE":testSuite};
+    task.standardOutput = [NSPipe pipe];
+    task.standardError = NSFileHandle.fileHandleWithNullDevice;
+    assert([task launchAndReturnError:nil]);
+    return task;
+}
+static NSString *cliOutput(NSTask *task, int code) {
+    [task waitUntilExit];
+    assert(task.terminationStatus == code);
+    NSData *output = [[task.standardOutput fileHandleForReading] readDataToEndOfFile];
+    return [[NSString alloc] initWithData:output encoding:NSUTF8StringEncoding];
+}
+static void testDictionaryCLI(void) {
+    assert(!saveDictionary(@"AppKit = app kit", @""));
+    NSString *opened = dictionarySource();
+    NSTask *one = dictionaryTask(@[@"learn", @"Orbit", @"or bit"]);
+    NSTask *two = dictionaryTask(@[@"learn", @"Orbit", @"Ohrbit"]);
+    cliOutput(one, 0);
+    cliOutput(two, 0);
+    assert([applyDictionary(@"or bit") isEqual:@"or bit"]);
+    reloadDictionary();
+    assert([applyDictionary(@"or bit Ohrbit app kit") isEqual:@"Orbit Orbit AppKit"]);
+    NSString *updated = dictionarySource();
+    assert(saveDictionary(@"Outdated", opened));
+    cliOutput(dictionaryTask(@[@"dictionary", @"add", @"Orbit", @"OR BIT"]), 0);
+    cliOutput(dictionaryTask(@[@"learn", @"Collision", @"ohrbit"]), 1);
+    cliOutput(dictionaryTask(@[@"learn", @"Invalid\nSecond"]), 1);
+    assert([dictionarySource() isEqual:updated]);
+    assert([cliOutput(dictionaryTask(@[@"dictionary", @"test", @"OR BIT, Orbiting."]), 0)
+            isEqual:@"Orbit, Orbiting.\n"]);
+    cliOutput(dictionaryTask(@[@"dictionary", @"remove", @"Orbit"]), 0);
+    assert([cliOutput(dictionaryTask(@[@"dictionary", @"list"]), 0) isEqual:@"AppKit = app kit\n"]);
+    assert(!saveDictionary(@"", opened));
+    puts("Passed CLI merge, concurrent writers, conflict handling and live dictionary reload");
 }
 static void testLiveHUD(void) {
     assert(!setDictionary(@"Orbit = or bit, Ohrbit, or\nAppKit = app kit"));
@@ -141,6 +181,7 @@ static void start(void) {
 void runChecks(void) {
     @autoreleasepool {
         testBufferedStop();
+        testDictionaryCLI();
         folder = [[NSURL fileURLWithPath:NSTemporaryDirectory()]
             URLByAppendingPathComponent:NSUUID.UUID.UUIDString];
         history = [[History alloc] initAt:folder];
