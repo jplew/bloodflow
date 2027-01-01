@@ -45,6 +45,22 @@ In **Settings → Dictation cleanup → Personal dictionary**, click **Edit dict
 
 The dictionary applies to the live preview and the final text even when Vedu is off. If a model rewrite loses a recognized dictionary term, Bloodflow keeps the spelling-corrected input instead. Check **Original** in History for the unedited recognition. **Spelling** marks dictionary-only edits.
 
+### Dictionary CLI
+
+After building the app, run `./scripts/install-cli.sh` once. It creates `~/.local/bin/bloodflow` for the current user. An agent can use that full path if its shell doesn't include `~/.local/bin`. To target a copy elsewhere, pass the absolute path to the app, for example `./scripts/install-cli.sh /Applications/Bloodflow.app`.
+
+```sh
+bloodflow learn Bloodflow "blood flow" "blood flo"
+bloodflow dictionary test "Try blood flow today."
+# Try Bloodflow today.
+bloodflow dictionary list
+bloodflow dictionary remove Bloodflow
+```
+
+Give the preferred spelling first, then each mishearing as a separate argument. Quote multiword phrases. With no aliases, `learn` standardizes capitalization. Repeated calls merge aliases and ignore duplicates. A conflicting alias fails without saving. Use the exact preferred spelling to remove a rule and all its aliases.
+
+The CLI and Settings share the same local dictionary. The running app picks up changes on the next dictation. If Settings was open during an agent update, copy your unsaved edits and reopen the dictionary before merging. The CLI does not start the microphone or load a model. `test` previews the spelling rules alone. Command arguments can appear in shell history or agent logs.
+
 ## Recording HUD
 
 Use **Settings → Recording HUD → Transcript width** to resize the single line of live text while dictating. The slider goes from the original 348 points to 1,200 points and defaults to 640. Bloodflow fits the panel to the current screen and remembers your preferred width. The compact waveform and notices keep their original sizes.

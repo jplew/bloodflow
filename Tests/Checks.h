@@ -1,4 +1,5 @@
 extern NSPasteboard *testPasteboard;
+extern NSString *testSuite;
 void runChecks(void);
 void simulateAudio(int64_t ticket);
 void simulateFinish(int64_t ticket);

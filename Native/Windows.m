@@ -75,7 +75,7 @@ static BOOL allowed(NSString *key) {
 @end
 static Windows *windows;
 @implementation Windows
-- (void)editDictionary:(NSString *)source error:(NSString *)problem {
+- (void)editDictionary:(NSString *)source original:(NSString *)original error:(NSString *)problem {
     NSAlert *sheet = [NSAlert new];
     sheet.messageText = @"Personal dictionary";
     sheet.informativeText = problem ?: @"Enter one preferred spelling per line. Add mishearings after an equals sign, separated by commas. For example, Bloodflow = blood flow, blood flo.";
@@ -101,19 +101,19 @@ static Windows *windows;
         if (action != NSAlertFirstButtonReturn)
             return;
         NSString *rules = [edit.string copy];
-        NSString *error = setDictionary(rules);
+        NSString *error = saveDictionary(rules, original);
         if (error) {
-            [self editDictionary:rules error:error];
+            [self editDictionary:rules original:original error:error];
             return;
         }
-        [prefs setObject:rules forKey:@"personalDictionary"];
         requestInput(Input(Preferences));
     }];
 }
 - (void)change:(NSControl *)view {
     NSString *key = view.identifier;
     if ([key isEqual:@"personalDictionary"]) {
-        [self editDictionary:[prefs stringForKey:key] ?: @"" error:nil];
+        NSString *source = dictionarySource();
+        [self editDictionary:source original:source error:nil];
         return;
     }
     if ([key isEqual:@"clearRecordings"]) {

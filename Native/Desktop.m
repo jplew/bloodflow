@@ -307,6 +307,8 @@ bool mac_begin(int64_t ticket) {
         }
 #endif
         [history begin];
+        // Use one dictionary snapshot for the live and final passes.
+        reloadDictionary();
         configureCleanup();
         return true;
     }
@@ -564,8 +566,12 @@ bool mac_boot(void) {
         if (args.count == 3 && [args[1] isEqual:@"--transcribe"])
             exit(transcribe(args[2]));
 #ifdef BF_CHECKS
-        testDefaults = [[NSUserDefaults alloc] initWithSuiteName:NSUUID.UUID.UUIDString];
+        testSuite = NSProcessInfo.processInfo.environment[@"BF_TEST_SUITE"] ?: NSUUID.UUID.UUIDString;
+        testDefaults = [[NSUserDefaults alloc] initWithSuiteName:
+            [@"local.bloodflow.checks." stringByAppendingString:testSuite]];
 #endif
+        if (args.count >= 2 && [args[1] isEqual:@"--cli"])
+            exit(dictionaryCLI([args subarrayWithRange:NSMakeRange(2, args.count - 2)]));
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         desktop = [Desktop new];
@@ -581,7 +587,7 @@ bool mac_boot(void) {
             @"waveMode" : @"Scrolling",
             @"hudStyle" : @"Liquid Glass"
         }];
-        setDictionary([prefs stringForKey:@"personalDictionary"] ?: @"");
+        reloadDictionary();
         menuMark = [[NSImage alloc] initWithContentsOfURL:
             [NSBundle.mainBundle URLForResource:@"Bloodflow" withExtension:@"svg"]];
         if (!menuMark.valid)
