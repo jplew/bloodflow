@@ -8,6 +8,7 @@ static Audio *audio;
 static Target *destination;
 static NSData *finishingPCM; // Esc can still recover the take while cleanup runs.
 static NSStatusItem *status;
+static NSImage *menuMark;
 static NSMenu *menu;
 static EventHotKeyRef hotkey;
 static NSString *undoID;
@@ -249,8 +250,7 @@ void mac_phase(core_Phase value) {
         phase = value;
         [menu removeAllItems];
         BOOL active = value != core_Phase_Idle;
-        status.button.image = [NSImage imageWithSystemSymbolName:active ? @"stop.circle.fill" : @"waveform"
-                                        accessibilityDescription:@"Bloodflow"];
+        status.button.image = menuMark;
         status.button.contentTintColor = active ? NSColor.systemRedColor : nil;
         status.button.toolTip = [@"Bloodflow · " stringByAppendingString:shortcutTitle(shortcut(active))];
     }
@@ -582,6 +582,12 @@ bool mac_boot(void) {
             @"hudStyle" : @"Liquid Glass"
         }];
         setDictionary([prefs stringForKey:@"personalDictionary"] ?: @"");
+        menuMark = [[NSImage alloc] initWithContentsOfURL:
+            [NSBundle.mainBundle URLForResource:@"Bloodflow" withExtension:@"svg"]];
+        if (!menuMark.valid)
+            menuMark = [NSImage imageWithSystemSymbolName:@"waveform" accessibilityDescription:@"Bloodflow"];
+        menuMark.template = YES;
+        menuMark.accessibilityDescription = @"Bloodflow";
         events = [NSMutableArray array];
         hud = [HUD new];
         menu = [NSMenu new];
