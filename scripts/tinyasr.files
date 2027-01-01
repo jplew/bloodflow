@@ -2,7 +2,6 @@
 d645695673349e3947e8e5ae42332d0ac3164cd7 LICENSE
 2e97db74fb34a57ca76f9f52c70d263620d5b6be include/tinyasr.h
 67c2980ec9ce21c59df2096e2b38519986e9a090 include/tinylid.h
-b3c9fc7d8f0270eaeae847dfb85d43e81450308f models/en-ru-uk.tzf.gz
 a7c248644718ed29544de783889463a292995045 models/silero_vad.onnx.gz
 32979b5bb15f2d83da7d5de3a78cd2c402d41011 models/tinypar.tpar.gz
 6edbe2439ea19afc8a26198aed9edf8c0469f93d src/compat.rs

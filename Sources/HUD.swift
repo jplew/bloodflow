@@ -7,52 +7,21 @@ enum WaveMode: String, CaseIterable {
     case centered = "Center Out"
 }
 
-// Track the audio envelope in seconds, independent of display refresh rate.
-// A short attack preserves syllables, a longer release softens between them.
+// Only storage crosses the ABI. Blood owns sampling, interpolation and geometry.
 struct WaveMotion {
     static let radius = 7
-    private var samples: [(time: Double, level: CGFloat)] = []
-    private var lastInput = -Double.infinity
-    private var input: CGFloat = 0
-    private var envelope: CGFloat = 0
-    private var smooth: CGFloat = 0
-    private(set) var levels = Array(repeating: CGFloat.zero, count: radius * 2 + 1)
+    private var state = core_Wave()
+    private var ring = [Double](repeating: 0, count: 256 * 2)
+    private(set) var levels = [Double](repeating: 0, count: radius * 2 + 1)
 
     mutating func append(_ level: CGFloat, at time: Double) {
-        input = min(1, max(0, (level - 0.08) * 1.65))
-        lastInput = time
+        bf_sample(&state, level, time)
     }
 
-    mutating func advance(at now: Double, mode: WaveMode) {
-        let dt = max(0, now - (samples.last?.time ?? now))
-        let target = now - lastInput < 0.085 ? input : 0
-        let tau = target > envelope ? 0.032 : 0.095
-        envelope += (target - envelope) * (1 - exp(-dt / tau))
-        smooth += (envelope - smooth) * (1 - exp(-dt / 0.035))
-        if smooth < 0.001 && target == 0 { smooth = 0; envelope = 0 }
-        samples.append((now, smooth))
-        samples.removeAll { now - $0.time > 1.1 }
-
-        var cursor = samples.count - 1
-        for age in 0...Self.radius * (mode == .centered ? 1 : 2) {
-            let time = now - Double(age) * 0.06
-            while cursor > 0 && samples[cursor - 1].time >= time { cursor -= 1 }
-            let next = samples[cursor]
-            var value = next.time > time ? 0 : next.level
-            if cursor > 0 {
-                let prev = samples[cursor - 1]
-                let fraction = (time - prev.time) / max(0.00001, next.time - prev.time)
-                value = prev.level + (next.level - prev.level) * fraction
-            }
-            switch mode {
-            case .chronological:
-                levels[levels.count - 1 - age] = value
-            case .centered:
-                let height = value * (1 - 0.048 * CGFloat(age))
-                levels[Self.radius - age] = height
-                levels[Self.radius + age] = height
-            }
-        }
+    @discardableResult
+    mutating func advance(at now: Double, mode: WaveMode) -> Bool {
+        let capacity = ring.count, count = levels.count
+        return bf_frame(&state, &ring, capacity, &levels, count, now, mode == .centered)
     }
 }
 
@@ -97,9 +66,7 @@ final class Wave: NSView {
     }
 
     func advance(at time: Double) {
-        let previous = motion.levels
-        motion.advance(at: time, mode: mode)
-        if motion.levels != previous { needsDisplay = true }
+        if motion.advance(at: time, mode: mode) { needsDisplay = true }
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -107,19 +74,17 @@ final class Wave: NSView {
         for offset in -radius...radius {
             let strength = motion.levels[offset + radius]
             let x = bounds.midX + CGFloat(offset) * pitch
-            let r = 1.8 + 2.55 * sqrt(strength)
-            let base = bounds.midY - r - 10 * strength
-            let h = 2 * r + 24 * strength
-            let tip = base + h
+            let drop = bf_drop(strength, bounds.midY)
+            let r = drop.radius, base = drop.base, tip = drop.tip
             let belly = base + r
             let path = NSBezierPath()
             path.move(to: NSPoint(x: x, y: tip))
             // Round at rest, narrowing to a soft point as the drop stretches.
-            let shoulder = r * (0.55 - 0.44 * strength)
+            let shoulder = drop.shoulder
             for sign: CGFloat in [1, -1] {
                 let side = x + sign * r
                 let upper = NSPoint(x: x + sign * shoulder, y: tip)
-                let outer = NSPoint(x: side, y: belly + r * 0.55 + 3 * strength)
+                let outer = NSPoint(x: side, y: belly + drop.bulge)
                 let lower = NSPoint(x: side, y: belly - r * 0.55)
                 let inner = NSPoint(x: x + sign * r * 0.55, y: base)
                 let edge = NSPoint(x: side, y: belly)
@@ -146,19 +111,19 @@ final class Wave: NSView {
 // Keyframes are prepared once. Only the outline deforms, so type stays crisp.
 enum Entrance {
     static let duration = 0.46
-    static let rest = CGRect(x: 0, y: 0, width: 348, height: 84)
+    private static let full = bf_layout(true, true)
+    private static let small = bf_layout(true, false)
+    static let rest = CGRect(x: 0, y: 0, width: full.width, height: full.height)
     static let frames = (0...30).map { Double($0) / 30 * duration }
 
     static func lift(_ t: Double) -> Double {
-        t >= duration ? 0 : -13 * exp(-11.5 * t) * cos(26 * t)
+        bf_pose(t).lift
     }
 
     static func outline(_ t: Double) -> CGPath {
-        let decay = t >= duration ? 0 : exp(-11 * t)
-        let stretch = -12 * decay * cos(27 * t)
-        let spread = -23 * exp(-34 * t) - 9 * decay * sin(27 * t)
-        let ripple = 4.2 * decay * sin(34 * t)
-        let bounds = rest.insetBy(dx: t >= duration ? 0 : -spread, dy: -stretch)
+        let pose = bf_pose(t)
+        let ripple = pose.ripple
+        let bounds = rest.insetBy(dx: pose.dx, dy: pose.dy)
         let l = bounds.minX, r = bounds.maxX, b = bounds.minY, h = bounds.maxY
         let radius = min(24.0, bounds.height / 2)
         let k = radius * 0.44
@@ -183,7 +148,7 @@ enum Entrance {
     }
 
     static let paths = frames.map(outline)
-    static let compactSize = CGSize(width: 196, height: 50)
+    static let compactSize = CGSize(width: small.width, height: small.height)
     static let compactPaths = paths.map { path -> CGPath in
         var scale = CGAffineTransform(scaleX: compactSize.width / rest.width,
                                       y: compactSize.height / rest.height)
@@ -247,7 +212,7 @@ final class HUD {
             }
         }
     }
-    private var compact: Bool { listening && !showsTranscript }
+    private var layout: core_Layout { bf_layout(listening, showsTranscript) }
     private var dismissal: DispatchWorkItem?
     var onCancel: (() -> Void)?
     var onDone: (() -> Void)?
@@ -313,6 +278,10 @@ final class HUD {
             button.action = finish ? #selector(complete) : #selector(discard)
             view.addSubview(button)
         }
+        // Pay one-time layout and drawing costs while the panel is still hidden.
+        layoutHUD()
+        panel.contentView?.layoutSubtreeIfNeeded()
+        panel.displayIfNeeded()
     }
     @objc private func complete() { onDone?() }
     @objc private func discard() { onCancel?() }
@@ -324,19 +293,19 @@ final class HUD {
     }
 
     func refreshAppearance() {
-        let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
-        let material = style == .glass && !reduce
-        let opacity = reduce ? 1 : backgroundOpacity
+        let workspace = NSWorkspace.shared
+        let theme = bf_appearance(listening, style == .glass, backgroundOpacity,
+                                  defaults.object(forKey: "breathingEdge") as? Bool ?? true,
+                                  workspace.accessibilityDisplayShouldReduceTransparency,
+                                  workspace.accessibilityDisplayShouldReduceMotion)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        glassHost.isHidden = !material || opacity == 0
-        glass.alphaValue = opacity
-        backdrop.fillColor = NSColor(white: 0.075, alpha: opacity * (material ? 0.55 : 1)).cgColor
-        backdrop.strokeColor = NSColor(white: 1, alpha: material ? 0.4 : 0.23).cgColor
+        glassHost.isHidden = !theme.glass
+        glass.alphaValue = theme.opacity
+        backdrop.fillColor = NSColor(white: 0.075, alpha: theme.fill).cgColor
+        backdrop.strokeColor = NSColor(white: 1, alpha: theme.stroke).cgColor
 
-        let animate = listening && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-            && (defaults.object(forKey: "breathingEdge") as? Bool ?? true)
-        if animate && !breathing {
+        if theme.breathe && !breathing {
             // One long inhale and exhale. Only the rim changes, never the type.
             let color = CABasicAnimation(keyPath: "strokeColor")
             color.fromValue = NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.20).cgColor
@@ -353,7 +322,7 @@ final class HUD {
             breath.autoreverses = true
             breath.repeatCount = .infinity
             backdrop.add(breath, forKey: "breath")
-        } else if !animate {
+        } else if !theme.breathe {
             backdrop.removeAnimation(forKey: "breath")
         }
         CATransaction.commit()
@@ -372,7 +341,7 @@ final class HUD {
         let fade = CABasicAnimation(keyPath: "opacity")
         fade.fromValue = 0
         fade.toValue = 1
-        fade.duration = 0.095
+        fade.duration = 0.060
         surface.layer?.add(fade, forKey: "fade")
         glassHost.layer?.add(fade, forKey: "fade")
         guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
@@ -382,15 +351,16 @@ final class HUD {
         surface.layer?.add(rise, forKey: "rise")
         glassHost.layer?.add(rise, forKey: "rise")
         let flow = CAKeyframeAnimation(keyPath: "path")
-        flow.values = compact ? Entrance.compactPaths : Entrance.paths
+        flow.values = layout.compact ? Entrance.compactPaths : Entrance.paths
         flow.duration = Entrance.duration
         backdrop.add(flow, forKey: "flow")
         glassMask.add(flow, forKey: "flow")
     }
 
     private func layoutHUD() {
-        let small = compact
-        let size = small ? Entrance.compactSize : Entrance.rest.size
+        let plan = layout
+        let small = plan.compact
+        let size = CGSize(width: plan.width, height: plan.height)
         let old = panel.frame
         let width = size.width + 20
         let origin = NSPoint(x: old.midX - width / 2, y: old.minY)
@@ -402,15 +372,14 @@ final class HUD {
         backdrop.path = (small ? Entrance.compactPaths : Entrance.paths).last
         glassHost.frame = surface.frame
         glass.frame = glassHost.bounds
-        if #available(macOS 26, *) { (glass as? NSGlassEffectView)?.cornerRadius = small ? 15 : 24 }
+        if #available(macOS 26, *) { (glass as? NSGlassEffectView)?.cornerRadius = plan.corner }
         glassMask.frame = glassHost.bounds
         glassMask.path = backdrop.path
         refreshAppearance()
-        wave.frame = small ? NSRect(x: 15.5, y: 4, width: 165, height: 40)
-                           : NSRect(x: 76.5, y: 35, width: 195, height: 40)
+        wave.frame = NSRect(x: plan.wave_x, y: plan.wave_y, width: plan.wave_width, height: 40)
         label.isHidden = small
-        cancel.isHidden = !listening || small
-        done.isHidden = !listening || small
+        cancel.isHidden = !plan.buttons
+        done.isHidden = !plan.buttons
         wave.toggleTranscript = nil
         if listening {
             wave.toggleTranscript = { [weak self] in self?.showsTranscript.toggle() }

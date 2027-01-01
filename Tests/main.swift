@@ -18,7 +18,9 @@ precondition(!taps.matches(shortcuts.finish, type: .keyDown, code: 123, flags: .
 precondition(!press(shortcuts.finish, 63, [], 1570))
 precondition(!press(shortcuts.finish, 63, .function, 1800))
 precondition(press(shortcuts.finish, 63, [], 1860))
-precondition(bf_next(2, 0) == 3 && blood_last_trap_code() == 0)
+var session = core_Session()
+precondition(bf_dispatch(&session, Int32(core_Event_Toggle), 0) == core_Action_Authorize)
+precondition(session.ticket == 1 && session.phase == core_Phase_Starting && blood_last_trap_code() == 0)
 
 for start in Shortcut.choices {
     let custom = Shortcuts(start: start, finish: shortcuts.start)
@@ -44,6 +46,20 @@ try t.apply(#"[{"type":"commit","words":[{"text":"that"},{"text":"!","join":true
 precondition(t.final == "I love that!")
 try t.apply(#"[{"type":"replace","words":[{"text":"First."},{"text":"\n\nSecond."}]}]"#)
 precondition(t.preview == "First.\n\nSecond.")
+
+// Check buffer growth, revision boundaries and invalid event handling over the ABI.
+var long = Transcript()
+let fragment = String(repeating: "café ", count: 300)
+try long.apply(#"[{"type":"commit","words":[{"text":"\#(fragment)"}]}]"#)
+try long.apply(#"[{"type":"partial","tail":[{"text":"next"}]}]"#)
+precondition(long.preview == fragment + "next")
+do {
+    try long.apply("[")
+    preconditionFailure("expected malformed batch to fail")
+} catch is Failure {}
+precondition(long.preview == fragment + "next" && long.final == String(fragment.dropLast()))
+try long.apply(#"[{"type":"commit","words":[{"text":"final"}]}]"#)
+precondition(long.final == fragment + "final" && blood_last_trap_code() == 0)
 
 let app = NSApplication.shared
 let hud = HUD(defaults: preferences)

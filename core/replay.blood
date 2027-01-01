@@ -1,0 +1,33 @@
+namespace core
+
+// One headless dictation. The native host normally supplies key edges, permission,
+// and decoder JSON. Run this trace with only the Blood toolchain.
+test "from a double tap to one deliverable transcript" {
+    let keys = Gesture { pressed: 0, released: 0 }
+    let session = Session {}
+    let transcript = Transcript {}
+    let text = [0u8; 512]
+    assert !tap(mut keys, 1, 100, false)
+    assert !tap(mut keys, 0, 150, false)
+    assert !tap(mut keys, 1, 225, false)
+    assert tap(mut keys, 0, 270, false)
+    assert dispatch(mut session, .Toggle, 0) == .Authorize
+    let ticket = session.ticket
+    assert dispatch(mut session, .Permission, ticket) == .Start
+    assert dispatch(mut session, .Ready, ticket) == .Show
+    assert layout(session.phase == .Listening, false).compact
+
+    assert dispatch(mut session, .Update, ticket) == .Preview
+    assert apply(mut transcript, r#"[{"type":"partial","tail":[{"text":"Blood"},{"text":"flow"}]}]"#, mut text)
+    assert (std.text.from_utf8_slice(text[..transcript.visible]) ?? "") == "Blood flow"
+    assert transcript.committed == 0
+
+    assert !tap(mut keys, 1, 1225, true)
+    assert tap(mut keys, 0, 1300, true)
+    assert dispatch(mut session, .Toggle, ticket) == .Finalize
+    assert apply(mut transcript, r#"[{"type":"replace","words":[{"text":"Bloodflow."}]}]"#, mut text)
+    assert dispatch(mut session, .Delivered, ticket) == .Deliver
+    assert (std.text.from_utf8_slice(text[..transcript.committed]) ?? "") == "Bloodflow."
+    assert dispatch(mut session, .Delivered, ticket) == .Ignore
+    assert session.phase == .Idle
+}

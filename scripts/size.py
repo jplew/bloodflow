@@ -11,8 +11,9 @@ parser.add_argument("app", type=Path, nargs="?", default=Path(".build/Bloodflow.
 args = parser.parse_args()
 app = args.app.resolve(strict=True)
 resources = app / "Contents/Resources"
+speech, = resources.glob("*.tzf")
 groups = {
-    "tinyasr speech model": [resources / "en-ru-uk.tzf"],
+    "tinyasr speech model": [speech],
     "Voice detection": [resources / "silero_vad.onnx"],
     "Paragraph formatting": [resources / "tinypar.tpar"],
     "App executable incl. inference": [app / "Contents/MacOS/Bloodflow"],

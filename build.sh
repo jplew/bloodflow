@@ -2,7 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 export MACOSX_DEPLOYMENT_TARGET=15.0
-bash scripts/fetch.sh
+speech=${BLOODFLOW_MODEL:-en-ru-uk}
+bash scripts/fetch.sh "$speech"
 (cd .deps/asr && cargo build --offline --features c-api --release)
 app=.build/Bloodflow.app
 resources="$app/Contents/Resources"
@@ -17,12 +18,17 @@ mkdir -p "$resources" "$app/Contents/MacOS"
 cp Info.plist "$app/Contents/"
 cp .deps/asr/LICENSE "$resources/tinyasr-LICENSE"
 cp .deps/blood/{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} "$resources/"
-for model in en-ru-uk.tzf silero_vad.onnx tinypar.tpar; do
+plutil -insert BloodflowSpeechModel -string "$speech" "$app/Contents/Info.plist"
+# Reuse the v0.7 build directory without accidentally shipping two models.
+rm -f "$resources/en-ru-uk.tzf"
+gzip -dc ".deps/asr/models/$speech.tzf.gz" > "$resources/english.tzf"
+for model in silero_vad.onnx tinypar.tpar; do
   gzip -dc ".deps/asr/models/$model.gz" > "$resources/$model"
 done
-swiftc -O -target arm64-apple-macosx15.0 -import-objc-header Sources/Bridge.h \
+swiftc -Osize -whole-module-optimization -target arm64-apple-macosx15.0 -import-objc-header Sources/Bridge.h \
   -I .build -I .deps/asr/include Sources/*.swift .build/libcore.a \
   .deps/asr/target/release/libtinyasr.a -o "$app/Contents/MacOS/Bloodflow"
+strip -x "$app/Contents/MacOS/Bloodflow"
 if [[ -z "${SIGN_IDENTITY:-}" && -f .deps/sign-identity ]]; then
   SIGN_IDENTITY=$(cat .deps/sign-identity)
 fi

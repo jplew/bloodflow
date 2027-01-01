@@ -1,0 +1,97 @@
+namespace core
+
+@repr(i32)
+@derive(Copy, Eq)
+pub enum Phase { Idle, Starting, Listening, Finishing }
+@repr(i32)
+@derive(Copy, Eq)
+pub enum Event { Toggle, Permission, Ready, Update, Delivered, Timeout, Escape, Cancel, Drained }
+@repr(i32)
+@derive(Copy, Eq)
+pub enum Action { Ignore, Authorize, Start, Show, Preview, Finalize, Deliver, ResetDecoder, Save, Discard, OfferUndo, DismissUndo }
+
+@repr(C)
+pub struct Session {
+    phase: Phase = .Idle
+    ticket: i64 = 0
+}
+
+// All callbacks carry the ticket from the start of their work. A stale
+// decoder must never paste, even if a later session is also finishing.
+@export("bf_dispatch")
+pub fn dispatch(mut s: Session, event: Event, ticket: i64) -> Action {
+    if ticket != s.ticket { return .Ignore }
+    match (s.phase, event) {
+        (.Idle, .Toggle) => {
+            s.ticket += 1
+            s.phase = .Starting
+            .Authorize
+        }
+        (.Starting, .Permission) => .Start
+        (.Starting, .Ready) => {
+            s.phase = .Listening
+            .Show
+        }
+        (.Listening, .Update) => .Preview
+        (.Listening, .Toggle) => {
+            s.phase = .Finishing
+            .Finalize
+        }
+        (.Finishing, .Delivered) => {
+            s.phase = .Idle
+            s.ticket += 1
+            .Deliver
+        }
+        (.Finishing, .Timeout) => {
+            s.phase = .Idle
+            s.ticket += 1
+            .ResetDecoder
+        }
+        (.Idle, .Escape) => .DismissUndo
+        (.Idle, .Drained) => .OfferUndo
+        (_, .Cancel) | (.Starting, .Toggle) | (.Starting, .Escape) => {
+            s.phase = .Idle
+            s.ticket += 1
+            .Discard
+        }
+        (_, .Escape) => {
+            s.phase = .Idle
+            s.ticket += 1
+            .Save
+        }
+        _ => .Ignore
+    }
+}
+
+test "cancel while finishing, restart, ignore the previous result and timeout" {
+    let s = Session {}
+    assert dispatch(mut s, .Toggle, 0) == .Authorize
+    assert dispatch(mut s, .Ready, 1) == .Show
+    assert dispatch(mut s, .Toggle, 1) == .Finalize
+    assert dispatch(mut s, .Toggle, 1) == .Ignore
+    assert dispatch(mut s, .Escape, 1) == .Save
+    assert dispatch(mut s, .Escape, 2) == .DismissUndo
+    assert dispatch(mut s, .Toggle, 2) == .Authorize
+    assert dispatch(mut s, .Drained, 2) == .Ignore
+    assert dispatch(mut s, .Ready, 3) == .Show
+    assert dispatch(mut s, .Toggle, 3) == .Finalize
+    assert dispatch(mut s, .Delivered, 1) == .Ignore
+    assert dispatch(mut s, .Timeout, 1) == .Ignore
+    assert dispatch(mut s, .Delivered, 3) == .Deliver
+    assert dispatch(mut s, .Delivered, 3) == .Ignore
+}
+
+test "permission and timeout responses expire with their session" {
+    let s = Session {}
+    assert dispatch(mut s, .Toggle, 0) == .Authorize
+    assert dispatch(mut s, .Escape, 1) == .Discard
+    assert dispatch(mut s, .Permission, 1) == .Ignore
+    assert dispatch(mut s, .Toggle, 2) == .Authorize
+    assert dispatch(mut s, .Permission, 3) == .Start
+    assert dispatch(mut s, .Ready, 3) == .Show
+    assert dispatch(mut s, .Update, 3) == .Preview
+    assert dispatch(mut s, .Toggle, 3) == .Finalize
+    assert dispatch(mut s, .Update, 3) == .Ignore
+    assert dispatch(mut s, .Timeout, 3) == .ResetDecoder
+    assert dispatch(mut s, .Delivered, 3) == .Ignore
+}

@@ -7,41 +7,29 @@ struct Failure: LocalizedError {
 }
 
 struct Transcript {
-    struct Word: Decodable { let text: String; let join: Bool? }
-    struct Event: Decodable {
-        let type: String
-        let words, open, tail: [Word]?
+    private var state = core_Transcript()
+    private var storage = [UInt8]()
+    var preview: String { String(decoding: storage.prefix(Int(state.visible)), as: UTF8.self) }
+    var final: String {
+        String(decoding: storage.prefix(Int(state.committed)), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
-    private var committed = ""
-    private var partial = ""
-    var preview: String { committed + partial }
-    var final: String { committed.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     mutating func apply(_ json: String) throws {
-        for event in try JSONDecoder().decode([Event].self, from: Data(json.utf8)) {
-            switch event.type {
-            case "commit", "replace":
-                if event.type == "replace" { committed = "" }
-                committed += render(event.words ?? [])
-                partial = ""
-            case "partial":
-                partial = render((event.open ?? []) + (event.tail ?? []))
-            default: break
-            }
-        }
+        var text = json
+        try text.withUTF8 { try apply($0) }
     }
 
-    private func render(_ words: [Word]) -> String {
-        var result = ""
-        var spaced = committed.isEmpty || committed.last?.isWhitespace == true
-        for word in words where !word.text.isEmpty {
-            if !spaced && word.join != true && word.text.first?.isWhitespace != true {
-                result += " "
-            }
-            result += word.text
-            spaced = word.text.last?.isWhitespace == true
+    mutating func apply(_ bytes: UnsafeBufferPointer<UInt8>) throws {
+        let needed = Int(state.committed) + bytes.count
+        if storage.count < needed {
+            let capacity = max(needed, max(512, storage.count * 2))
+            storage.append(contentsOf: repeatElement(0, count: capacity - storage.count))
         }
-        return result
+        let capacity = storage.count
+        guard bf_apply(&state, bytes.baseAddress, bytes.count, &storage, capacity) else {
+            throw Failure("Invalid speech recognition event")
+        }
     }
 }
 
@@ -52,7 +40,7 @@ final class Model {
         guard let root = resources else { throw Failure("Missing resources") }
         func path(_ name: String) -> String { root.appendingPathComponent(name).path }
         var error = [CChar](repeating: 0, count: 512)
-        guard let model = tinyasr_load_file(path("en-ru-uk.tzf"), path("silero_vad.onnx"), &error, 512) else {
+        guard let model = tinyasr_load_file(path("english.tzf"), path("silero_vad.onnx"), &error, 512) else {
             throw Failure(String(cString: error))
         }
         guard tinyasr_set_para_file(model, path("tinypar.tpar"), &error, 512) == 1 else {
@@ -103,8 +91,9 @@ final class Stream {
 
     private func accept(_ json: UnsafePointer<CChar>?) throws {
         guard let json else { throw Failure("Speech recognition failed") }
-        let text = String(cString: json)
-        if text != "[]" { try transcript.apply(text) }
+        if strcmp(json, "[]") == 0 { return }
+        let bytes = UnsafeRawPointer(json).assumingMemoryBound(to: UInt8.self)
+        try transcript.apply(UnsafeBufferPointer(start: bytes, count: strlen(json)))
     }
 
     func push(_ input: AVAudioPCMBuffer?) throws -> String {

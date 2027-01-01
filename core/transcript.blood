@@ -1,0 +1,81 @@
+namespace core
+
+@derive(std.Json)
+priv struct Word { text: str, join: Option<bool> }
+
+@derive(std.Json)
+priv struct Recognition { type: str, words: Option<Vec<Word>>, open: Option<Vec<Word>>, tail: Option<Vec<Word>> }
+
+test "decode recognizer word metadata" {
+    let input = r#"[{"type":"commit","words":[{"text":"Hello,","start":0.52,"end":0.9}]}]"#
+    let events = std.json.decode<Vec<Recognition>>(input) ?? Vec.new()
+    assert events.len() == 1
+    assert events[0].type == "commit"
+}
+
+// The prefix [0, committed) survives partial revisions. The suffix belongs
+// to the latest hypothesis and must never be delivered as a final result.
+@repr(C)
+pub struct Transcript {
+    committed: u64 = 0
+    visible: u64 = 0
+    ends_space: bool = false
+}
+
+priv fn render(words: Option<Vec<Word>>, mut out: [u8], mut end: u64, mut spaced: bool) {
+    let .Some(items) = words else { return }
+    for word in items {
+        if word.text.is_empty() { continue }
+        let joined = word.join is .Some(true)
+        let first = true
+        for ch in word.text.chars() {
+            let space = std.text.is_whitespace(ch)
+            if first && !space && !spaced && !joined {
+                out[end] = 32
+                end += 1
+            }
+            spaced = space
+            first = false
+        }
+        for i in 0..word.text.len() {
+            out[end] = word.text.byte(i)
+            end += 1
+        }
+    }
+}
+
+// JSON framing uses more bytes per word than the optional space. Decode
+// the entire batch before touching output so malformed input is atomic.
+@export("bf_apply")
+pub fn apply(mut state: Transcript, json: [u8], mut out: [u8]) -> bool {
+    if state.committed > state.visible || state.visible > out.len() || json.len() > out.len() - state.committed { return false }
+    let input = std.text.from_utf8_slice(json) ?? return false
+    let events = std.json.decode<Vec<Recognition>>(input) ?? return false
+    for event in events {
+        if event.type == "replace" { state = Transcript {} }
+        let spaced = state.committed == 0 || state.ends_space
+        let end = state.committed
+        if event.type == "partial" {
+            render(event.open, mut out, mut end, mut spaced)
+            render(event.tail, mut out, mut end, mut spaced)
+        } else if event.type == "commit" || event.type == "replace" {
+            render(event.words, mut out, mut end, mut spaced)
+            state.committed = end
+            state.ends_space = spaced
+        } else { continue }
+        state.visible = end
+    }
+    true
+}
+
+test "partial suffix, Unicode joins and atomic errors" {
+    let state = Transcript {}
+    let out = [0u8; 256]
+    assert apply(mut state, r#"[{"type":"commit","words":[{"text":"Café"}]},{"type":"partial","open":[{"text":"!","join":true}],"tail":[{"text":"now"}]}]"#, mut out)
+    assert state.committed == 5
+    assert (std.text.from_utf8_slice(out[..state.visible]) ?? "") == "Café! now"
+    assert !apply(mut state, "[bad", mut out)
+    assert state.visible == 10
+    assert apply(mut state, r#"[{"type":"replace","words":[{"text":"One"},{"text":"\n\nTwo"}]}]"#, mut out)
+    assert (std.text.from_utf8_slice(out[..state.visible]) ?? "") == "One\n\nTwo"
+}

@@ -10,6 +10,13 @@ fetch() {
   [[ "$(git hash-object "$dst.tmp")" == "$sha" ]] || return 1
   mv "$dst.tmp" "$dst"
 }
+speech=${1:-en-ru-uk}
+hash=$(awk -v path="models/$speech.tzf.gz" '$2 == path { print $1 }' scripts/models.files)
+if [[ -z "$hash" ]]; then
+  echo "Unknown speech pack. See scripts/models.files" >&2
+  exit 1
+fi
+fetch "$hash" "models/$speech.tzf.gz"
 export rev
 export -f fetch
 xargs -P 6 -n 2 bash -ec 'fetch "$@"' _ < scripts/tinyasr.files

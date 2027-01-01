@@ -1,0 +1,142 @@
+namespace core
+
+extern service Math {
+    fn exp(x: f64) -> f64 = "exp"
+    fn sin(x: f64) -> f64 = "sin"
+    fn cos(x: f64) -> f64 = "cos"
+    fn sqrt(x: f64) -> f64 = "sqrt"
+}
+
+@repr(C)
+pub struct Wave {
+    last_input: f64 = 0.0
+    input: f64 = 0.0
+    envelope: f64 = 0.0
+    smooth: f64 = 0.0
+    cursor: u64 = 0
+    count: u64 = 0
+}
+
+@export("bf_sample")
+pub fn sample(mut wave: Wave, level: f64, time: f64) {
+    wave.input = std.num.clamp((level - 0.08) * 1.65, 0.0, 1.0)
+    wave.last_input = time
+}
+
+// The host owns a ring of (display timestamp, smoothed amplitude) pairs.
+// Walk backwards once per frame. A slow frame never shifts the time axis.
+@export("bf_frame")
+pub fn frame(mut wave: Wave, mut ring: [f64], mut levels: [f64], now: f64, centered: bool) -> bool {
+    let capacity = ring.len() / 2
+    if capacity == 0 || wave.cursor >= capacity || wave.count > capacity || levels.len() != 15 { return false }
+    let dt = if wave.count == 0 { 0.0 } else { std.num.max(0.0, now - ring[2 * wave.cursor]) }
+    let target = if now - wave.last_input < 0.085 { wave.input } else { 0.0 }
+    let tau = if target > wave.envelope { 0.032 } else { 0.095 }
+    provide { Math } {
+        wave.envelope += (target - wave.envelope) * (1.0 - Math.exp(-dt / tau))
+        wave.smooth += (wave.envelope - wave.smooth) * (1.0 - Math.exp(-dt / 0.035))
+    }
+    if wave.smooth < 0.001 && target == 0.0 {
+        wave.smooth = 0.0
+        wave.envelope = 0.0
+    }
+    wave.cursor = (wave.cursor + 1) % capacity
+    wave.count = std.num.min(capacity, wave.count + 1)
+    ring[2 * wave.cursor] = now
+    ring[2 * wave.cursor + 1] = wave.smooth
+    let cursor = wave.cursor
+    let left = wave.count - 1
+    let changed = false
+    let steps: u64 = if centered { 8 } else { 15 }
+    for age in 0..steps {
+        let time = now - age.to_f64() * 0.06
+        let value = 0.0
+        loop {
+            let prev = if cursor == 0 { capacity - 1 } else { cursor - 1 }
+            if left == 0 {
+                if ring[2 * cursor] <= time { value = ring[2 * cursor + 1] }
+                break
+            }
+            if ring[2 * prev] < time {
+                let period = std.num.max(0.00001, ring[2 * cursor] - ring[2 * prev])
+                let fraction = (time - ring[2 * prev]) / period
+                let before = ring[2 * prev + 1]
+                value = before + (ring[2 * cursor + 1] - before) * fraction
+                break
+            }
+            left -= 1
+            cursor = prev
+        }
+        if centered {
+            let height = value * (1.0 - 0.048 * age.to_f64())
+            changed = changed || levels[7 - age] != height || levels[7 + age] != height
+            levels[7 - age] = height
+            levels[7 + age] = height
+        } else {
+            changed = changed || levels[14 - age] != value
+            levels[14 - age] = value
+        }
+    }
+    changed
+}
+
+@repr(C)
+pub struct Pose {
+    lift: f64 = 0.0
+    dx: f64 = 0.0
+    dy: f64 = 0.0
+    ripple: f64 = 0.0
+}
+
+@export("bf_pose")
+pub fn pose(t: f64) -> Pose {
+    if t >= 0.46 { return Pose {} }
+    provide { Math } {
+        let decay = Math.exp(-11.0 * t)
+        Pose {
+            lift: -13.0 * Math.exp(-11.5 * t) * Math.cos(26.0 * t)
+            dx: 23.0 * Math.exp(-34.0 * t) + 9.0 * decay * Math.sin(27.0 * t)
+            dy: 12.0 * decay * Math.cos(27.0 * t)
+            ripple: 4.2 * decay * Math.sin(34.0 * t)
+        }
+    }
+}
+
+@repr(C)
+pub struct Drop {
+    radius: f64
+    base: f64
+    tip: f64
+    shoulder: f64
+    bulge: f64
+}
+
+@export("bf_drop")
+pub fn drop_shape(strength: f64, mid: f64) -> Drop {
+    let r = provide { Math } { 1.8 + 2.55 * Math.sqrt(strength) }
+    let base = mid - r - 10.0 * strength
+    Drop { radius: r, base, tip: base + 2.0 * r + 24.0 * strength,
+           shoulder: r * (0.55 - 0.44 * strength), bulge: r * 0.55 + 3.0 * strength }
+}
+
+test "liquid entrance settles after overshoot" {
+    assert pose(0.0).lift == -13.0
+    assert pose(0.11).lift > 2.0
+    assert pose(0.46).dx == 0.0
+    assert drop_shape(1.0, 20.0).tip < 40.0
+}
+
+test "historical samples wrap without drift and the tail goes quiet" {
+    let wave = Wave {}
+    let history = [0.0f64; 128]
+    let levels = [0.0f64; 15]
+    for n in 0u64..180 {
+        let time = n.to_f64() / 60.0
+        if n == 68 { sample(mut wave, 1.0, time) }
+        let _ = frame(mut wave, mut history, mut levels, time, false)
+        if n == 74 { assert levels[14] > 0.7 && levels[0] == 0.0 }
+        if n == 122 { assert levels[0] > 0.5 && levels[14] < 0.01 }
+    }
+    assert wave.count == 64
+    assert levels[14] == 0.0
+}

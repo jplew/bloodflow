@@ -30,19 +30,6 @@ pub fn tap(mut g: Gesture, edge: i32, now: i64, single: bool) -> bool {
     false
 }
 
-// States: idle, starting, listening, finishing.
-// Events: toggle, ready, cancel, delivered. Ignore toggles while draining.
-@export("bf_next")
-pub fn next_state(state: i32, event: i32) -> i32 {
-    if event == 2 { return 0 }
-    if state == 0 && event == 0 { return 1 }
-    if state == 1 && event == 1 { return 2 }
-    if state == 1 && event == 0 { return 0 }
-    if state == 2 && event == 0 { return 3 }
-    if state == 3 && event == 3 { return 0 }
-    state
-}
-
 test "double tap fires once and a chord cancels the pair" {
     let g = Gesture { pressed: 0, released: 0 }
     assert !tap(mut g, 1, 100, false)
@@ -64,16 +51,6 @@ test "ignore slow pairs and long holds" {
     assert !tap(mut g, 0, 850, false)
     assert !tap(mut g, 1, 890, false)
     assert !tap(mut g, 0, 1250, false)
-}
-
-test "finish once and ignore stale callbacks" {
-    assert next_state(0, 0) == 1
-    assert next_state(1, 1) == 2
-    assert next_state(2, 0) == 3
-    assert next_state(3, 0) == 3
-    assert next_state(3, 3) == 0
-    assert next_state(2, 2) == 0
-    assert next_state(0, 1) == 0
 }
 
 test "single tap finishes on release without seeding a new double tap" {

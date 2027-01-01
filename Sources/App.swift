@@ -15,10 +15,20 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let historyWindow = HistoryWindow()
     private var last: String { history.entries.first { !$0.draft }?.text ?? "" }
     private let pasteShortcut = PasteShortcut()
-    private var generation = 0
-    private enum Phase: Int32 { case idle, starting, listening, finishing }
-    private enum Event: Int32 { case toggle, ready, cancel, delivered }
-    private var phase = Phase.idle
+    private var session = core_Session()
+    private var phase: Int { Int(session.phase) }
+
+    // Send native events to the Blood reducer on the main thread.
+    private func send(_ event: Int, ticket: Int64? = nil) -> Int {
+        let prior = phase
+        let id = ticket ?? session.ticket
+        let action = bf_dispatch(&session, Int32(event), id)
+        if phase != prior {
+            taps = TapDetector()
+            icon()
+        }
+        return Int(action)
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let menu = NSMenu()
@@ -46,7 +56,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func icon() {
-        let active = phase != .idle
+        let active = phase != core_Phase_Idle
         status.button?.image = NSImage(systemSymbolName: active ? "stop.circle.fill" : "waveform",
                                        accessibilityDescription: "Bloodflow")
         status.button?.contentTintColor = active ? .systemRed : nil
@@ -74,11 +84,11 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
             item.target = self
         }
-        if phase == .idle { add("Start dictation     \(shortcuts.start.title)", #selector(toggle)) }
-        if phase == .listening { add("Finish and paste     \(shortcuts.finish.title)", #selector(toggle)) }
-        if phase != .idle { add("Discard dictation", #selector(cancel)) }
+        if phase == core_Phase_Idle { add("Start dictation     \(shortcuts.start.title)", #selector(toggle)) }
+        if phase == core_Phase_Listening { add("Finish and paste     \(shortcuts.finish.title)", #selector(toggle)) }
+        if phase != core_Phase_Idle { add("Discard dictation", #selector(cancel)) }
         let pasteTitle = pasteShortcut.registered ? "Paste last transcript     ⌃⌘V" : "Paste last transcript"
-        add(pasteTitle, last.isEmpty || phase != .idle ? nil : #selector(pasteLast))
+        add(pasteTitle, last.isEmpty || phase != core_Phase_Idle ? nil : #selector(pasteLast))
         if !last.isEmpty {
             add("Copy last transcript", #selector(copyLast))
         }
@@ -144,8 +154,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 if !event.isARepeat { _ = self.handleEscape() }
                 return
             }
-            guard self.phase == .idle || self.phase == .listening else { return }
-            let shortcut = self.phase == .idle ? self.shortcuts.start : self.shortcuts.finish
+            guard self.phase == core_Phase_Idle || self.phase == core_Phase_Listening else { return }
+            let shortcut = self.phase == core_Phase_Idle ? self.shortcuts.start : self.shortcuts.finish
             if self.taps.matches(shortcut, type: event.type, code: event.keyCode,
                                  flags: event.modifierFlags, time: event.timestamp) {
                 self.toggle()
@@ -154,7 +164,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func interrupted(_ notification: Notification) {
-        if phase != .idle { fail("Dictation interrupted") }
+        if phase != core_Phase_Idle { fail("Dictation interrupted") }
     }
 
     @objc private func quit() {
@@ -163,7 +173,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSApp.terminate(nil)
     }
     @objc private func pasteLast() {
-        guard phase == .idle else { return }
+        guard phase == core_Phase_Idle else { return }
         taps = TapDetector()
         guard !last.isEmpty else { hud.notice("No transcript yet"); return }
         deliverLast(to: Destination())
@@ -188,27 +198,29 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
               let entry = history.entries.first(where: { $0.id == id }) else { return }
         NSPasteboard.general.clearContents()
         let ok = NSPasteboard.general.setString(entry.text, forType: .string)
-        if phase == .idle { hud.notice(ok ? "Transcript copied" : "Copy failed") }
+        if phase == core_Phase_Idle { hud.notice(ok ? "Transcript copied" : "Copy failed") }
     }
     private func handleEscape() -> Bool {
-        if phase == .idle { return hud.dismissUndo() }
-        escape()
+        switch send(core_Event_Escape) {
+        case core_Action_DismissUndo: return hud.dismissUndo()
+        case core_Action_Save: escape()
+        case core_Action_Discard: discard()
+        default: return false
+        }
         return true
     }
 
     private func escape() {
         guard let recording = take, let entry = history.detach() else { cancel(); return }
-        generation += 1
-        let id = generation
+        let id = session.ticket
         take = nil
-        transition(.cancel)
         hud.prepareUndo()
         // A final pass already in flight can no longer paste. Wait only for the
         // decoder queue to drain before reading the take, even on rapid restart.
         capture.stop(afterDrain: { [weak self] in
             guard let self else { return }
             let saved = self.history.saveCanceled(entry, audio: recording.pcm)
-            guard self.generation == id, self.phase == .idle, self.hud.undoPending else { return }
+            guard self.send(core_Event_Drained, ticket: id) == core_Action_OfferUndo, self.hud.undoPending else { return }
             guard saved else {
                 self.hud.notice(entry.text.isEmpty ? "No audio captured" : "Draft saved in History")
                 return
@@ -221,11 +233,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func cancel() {
+        if send(core_Event_Cancel) == core_Action_Discard { discard() }
+    }
+
+    private func discard() {
         take = nil
-        generation += 1
         history.discard()
         capture.stop()
-        transition(.cancel)
         hud.hide()
     }
     private func fail(_ message: String) {
@@ -233,48 +247,39 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         cancel()
         hud.notice(recovered ? "Draft available in Dictation History" : message)
     }
-    private func transition(_ event: Event) {
-        taps = TapDetector()
-        phase = Phase(rawValue: bf_next(phase.rawValue, event.rawValue))!
-        icon()
-    }
 
     @objc private func toggle() {
-        let previous = phase
-        transition(.toggle)
-        guard previous != phase else { return }
-        switch phase {
-        case .idle: cancel()
-        case .starting:
-            generation += 1
-            let id = generation
+        switch send(core_Event_Toggle) {
+        case core_Action_Discard: discard()
+        case core_Action_Authorize:
+            let id = session.ticket
             if Destination()?.secure == true { fail("Choose a non-password field"); return }
             switch AVCaptureDevice.authorizationStatus(for: .audio) {
-            case .authorized: listen(id)
+            case .authorized:
+                if send(core_Event_Permission, ticket: id) == core_Action_Start { listen(id) }
             case .notDetermined:
                 AVCaptureDevice.requestAccess(for: .audio) { granted in
                     DispatchQueue.main.async {
-                        guard id == self.generation else { return }
+                        guard self.send(core_Event_Permission, ticket: id) == core_Action_Start else { return }
                         if granted { self.listen(id) }
                         else { self.fail("Allow microphone access in Settings") }
                     }
                 }
             default: fail("Allow microphone access in Settings")
             }
-        case .finishing:
-            let id = generation
+        case core_Action_Finalize:
+            let id = session.ticket
             let destination = Destination()
             hud.finishing()
             DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
-                guard let self, self.phase == .finishing, self.generation == id else { return }
+                guard let self, self.send(core_Event_Timeout, ticket: id) == core_Action_ResetDecoder else { return }
                 self.fail("Recognition timed out")
                 // A stuck decoder must not block the next session on its queue.
                 self.capture = Capture()
             }
             capture.stop(finish: { result in
-                guard id == self.generation else { return }
+                guard self.send(core_Event_Delivered, ticket: id) == core_Action_Deliver else { return }
                 self.take = nil
-                self.transition(.delivered)
                 switch result {
                 case .success(let text):
                     guard !text.isEmpty else { self.fail("No speech detected"); return }
@@ -283,26 +288,30 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 case .failure(let error): self.fail(error.localizedDescription)
                 }
             })
-        case .listening: break
+        default: break
         }
     }
 
-    private func listen(_ id: Int) {
+    private func listen(_ id: Int64) {
+        // Submit the first frame before waiting for the audio device or decoder.
+        hud.show("Starting…", recording: true)
+        CATransaction.flush()
         do {
             let recording = AudioTake()
             try capture.start(take: recording, update: { [weak self] level, text in
-                guard let self, id == self.generation, self.phase == .listening else { return }
+                guard let self, self.send(core_Event_Update, ticket: id) == core_Action_Preview else { return }
                 self.hud.wave.append(level)
                 self.history.checkpoint(text)
                 if !text.isEmpty { self.hud.label.stringValue = text.replacingOccurrences(of: "\n", with: " ") }
             }, fail: { [weak self] error in
-                guard let self, id == self.generation, self.phase == .listening else { return }
+                guard let self, self.send(core_Event_Update, ticket: id) == core_Action_Preview else { return }
                 self.fail(error.localizedDescription)
             })
             take = recording
             history.begin()
-            transition(.ready)
-            hud.show("Listening…", recording: true)
+            if send(core_Event_Ready, ticket: id) == core_Action_Show {
+                hud.label.stringValue = "Listening…"
+            }
         } catch { fail(error.localizedDescription) }
     }
 }

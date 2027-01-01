@@ -4,11 +4,13 @@
 
 <p align="center"><img src="docs/hud.png" width="368" alt="Bloodflow showing a live transcript and a red droplet waveform"></p>
 
-This is the v0.7 baseline, inspired by [Switchblade](https://github.com/anomalyco/switchblade). [Blood](https://github.com/anomalyco/blood) handles tap recognition and session transitions. Swift hosts the macOS interface, and [tinyasr](https://github.com/dkaraush/tinyasr) recognizes English on the device. The first build fetches dependencies. The installed app needs no network connection or API key.
+This branch explores how much of a native Mac dictation app can live in [Blood](https://github.com/anomalyco/blood). Blood decides when to listen, what words to show, how the drops move and whether a result can paste. Swift connects those decisions to macOS. [tinyasr](https://github.com/dkaraush/tinyasr) recognizes English on the device. The first build fetches dependencies. The installed app needs no network connection or API key.
+
+**[Benchmark results and architecture](docs/experiment.md)** · [Baseline, v0.7.0](https://github.com/jplew/bloodflow/tree/v0.7.0) · [Headless dictation in Blood](core/replay.blood)
 
 ## Quick start
 
-On an Apple Silicon Mac with macOS 15 or later, install the Xcode 26 command line tools and a stable Rust toolchain with Cargo. Then run the following in a checkout.
+On an Apple Silicon Mac with macOS 15 or later, install the Xcode 26 command line tools and a stable Rust toolchain with Cargo. Quit any running copy of Bloodflow first. Both branches use the same shortcuts, preferences and local history. Run the following in a checkout.
 
 ```sh
 ./build.sh
@@ -72,10 +74,10 @@ open .build/Bloodflow.app
 
 `./build.sh` builds the app alone. The first build downloads the Blood 0.0.28 macOS arm64 compiler and selected tinyasr sources and model files, verified against the pinned hashes in scripts/. Subsequent builds use .deps/. Builds use SIGN_IDENTITY if provided, then the identity stored in the local ignored file .deps/sign-identity, otherwise ad hoc signing. Changing identities or rebuilding ad hoc may require re-enabling Accessibility and Microphone.
 
-- **core/main.blood** implements the fn gesture recognizer and dictation transitions. It builds as a static library with a generated C header.
-- **Sources/** contains the Swift host for AppKit, audio capture, 16 kHz mono conversion, tinyasr event handling and paste. Rust inference runs on a serial queue with four decoder threads.
+- **core/** builds the gesture, session, transcript and HUD logic as a Blood static library with a generated C header. Run `cd core && ../.deps/blood/blood test` after building to exercise the core without opening a window.
+- **Sources/** contains the Swift host for AppKit, audio capture, 16 kHz mono conversion, SQLite history, tinyasr calls and paste. Rust inference runs on a serial queue with four decoder threads.
 - **test.sh** exercises the Blood tests, the Swift bridge, transcript assembly, a nonactivating HUD render in .build/hud.png, local synthetic speech at 48 kHz and silence. Timing excludes model load and does not measure microphone latency.
-- **scripts/fetch.sh** pins tinyasr commit 388ffb2eb7d3ba39d9c6b39272f2d6a47b1dc454. The English session uses en-ru-uk, Silero VAD and tinypar. Upstream license files are copied into the app resources.
+- **scripts/fetch.sh** pins tinyasr commit 388ffb2eb7d3ba39d9c6b39272f2d6a47b1dc454. The default English session uses en-ru-uk, Silero VAD and tinypar. Build with `BLOODFLOW_MODEL=en-km ./build.sh` to try a smaller English-capable pack. The pinned choices are in `scripts/models.files`. Upstream license files are copied into the app resources.
 
 For an optional cross-process paste test, run `./scripts/test-paste.sh` from a terminal with Accessibility permission. It briefly focuses three test windows and uses private pasteboards.
 

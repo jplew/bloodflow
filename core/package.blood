@@ -1,5 +1,5 @@
 Package {
     name: "core"
     version: "0.1.0"
-    ffi: Ffi { symbols: ["bf_*"] }
+    ffi: Ffi { symbols: ["bf_*", "exp", "sin", "cos", "sqrt"] }
 }
