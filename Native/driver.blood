@@ -1,0 +1,163 @@
+namespace core
+
+// AppKit pumps one native event at a time. It cannot initiate delivery.
+// The loop owns the recording ticket and interprets asynchronous completions.
+extern service Mac {
+    fn boot() -> bool = "mac_boot"
+    fn next(mut msg: Message) = "mac_next"
+    fn field(label: [u8], key: [u8], options: [u8]) = "mac_field"
+    fn keys() -> Keys = "mac_keys"
+    fn phase(value: Phase) = "mac_phase"
+    fn item(action: Input, title: [u8]) = "mac_item"
+    fn authorize(ticket: i64) = "mac_authorize"
+    fn begin(ticket: i64) -> bool = "mac_begin"
+    fn record(text: [u8]) = "mac_record"
+    fn label(text: [u8]) = "mac_label"
+    fn preview(level: f64) = "mac_preview"
+    fn finish(ticket: i64, seconds: f64) = "mac_finish"
+    fn stop(discard: bool, reset: bool) -> bool = "mac_stop"
+    fn save(ticket: i64) = "mac_save"
+    fn undo(show: bool) = "mac_undo"
+    fn hide() = "mac_hide"
+    fn notice(text: [u8]) = "mac_notice"
+    fn deliver(previous: bool) -> i32 = "mac_deliver"
+    fn control(input: Input) = "mac_control"
+    fn shutdown() = "mac_shutdown"
+}
+
+// Declare the settings form in presentation order. AppKit creates controls
+// and stores the selected values using the same defaults as earlier versions.
+priv fn settings() needs { Mac } {
+    Mac.field("Recording HUD", "", "")
+    Mac.field("Style", "hudStyle", "Black|Liquid Glass")
+    Mac.field("Backdrop opacity", "opacity", "")
+    Mac.field("Breathing edge while listening", "breathingEdge", "")
+    Mac.field("Waveform", "waveMode", "Scrolling|Center Out")
+    Mac.field("Show live transcript", "compactHUD", "")
+    Mac.field("Keyboard shortcuts", "", "")
+    Mac.field("Start dictation", "start", "")
+    Mac.field("Finish and paste", "finish", "")
+    Mac.field("Paste last transcript", "paste", "⌃⌘V")
+    Mac.field("Cancel and keep for recovery", "escape", "Esc")
+    Mac.field("Restore default shortcuts", "reset", "")
+    Mac.field("Permissions", "", "")
+    Mac.field("Microphone", "Microphone", "")
+    Mac.field("Accessibility for automatic paste", "Accessibility", "")
+}
+
+priv fn menu(phase: Phase) needs { Mac } {
+    Mac.phase(phase)
+    if phase == .Idle { Mac.item(.Toggle, "Start dictation") }
+    if phase == .Listening { Mac.item(.Toggle, "Finish and paste") }
+    if phase != .Idle { Mac.item(.Cancel, "Discard dictation") }
+    Mac.item(.Paste, "Paste last transcript")
+    Mac.item(.Copy, "Copy last transcript")
+    Mac.item(.None, "")
+    Mac.item(.History, "Dictation History…")
+    Mac.item(.None, "")
+    Mac.item(.Settings, "Settings…")
+    Mac.item(.Quit, "Quit Bloodflow")
+}
+
+priv fn deliver(previous: bool) needs { Mac } {
+    match Mac.deliver(previous) {
+        0 => Mac.hide()
+        1 => Mac.notice("Transcript copied")
+        2 => Mac.notice("Copied · Enable Accessibility to paste")
+        3 => Mac.notice("No transcript yet")
+        _ => Mac.notice("Copy failed. Use Dictation History.")
+    }
+}
+
+priv fn failure(mut s: Session, reason: str, reset: bool) needs { Mac } {
+    let ticket = s.ticket
+    let _ = dispatch(mut s, .Cancel, ticket)
+    if Mac.stop(false, reset) { Mac.notice("Draft available in Dictation History") }
+    else { Mac.notice(reason) }
+}
+
+priv fn act(mut s: Session, action: Action, msg: Message) needs { Mac } {
+    match action {
+        .Authorize => Mac.authorize(s.ticket)
+        .Start => {
+            Mac.record("Starting…")
+            if Mac.begin(s.ticket) {
+                let ticket = s.ticket
+                if dispatch(mut s, .Ready, ticket) == .Show { Mac.label("Listening…") }
+            } else { failure(mut s, "Could not start microphone or decoder", false) }
+        }
+        .Preview => Mac.preview(msg.level)
+        .Finalize => Mac.finish(s.ticket, 10.0)
+        .Deliver => deliver(false)
+        .ResetDecoder => failure(mut s, "Recognition timed out", true)
+        .Save => Mac.save(s.ticket)
+        .Discard => {
+            let _ = Mac.stop(true, false)
+            Mac.hide()
+        }
+        .OfferUndo => Mac.undo(true)
+        .DismissUndo => Mac.undo(false)
+        .Ignore | .Show => {}
+    }
+}
+
+priv fn handle(mut s: Session, input: Input, msg: Message) needs { Mac } {
+    let id = s.ticket
+    let action = match input {
+        .Toggle => dispatch(mut s, .Toggle, id)
+        .Cancel => dispatch(mut s, .Cancel, id)
+        .Escape => dispatch(mut s, .Escape, id)
+        .Granted => dispatch(mut s, .Permission, msg.ticket)
+        .Preview => dispatch(mut s, .Update, msg.ticket)
+        .Result => dispatch(mut s, .Delivered, msg.ticket)
+        .Timeout => dispatch(mut s, .Timeout, msg.ticket)
+        .Saved => dispatch(mut s, .Drained, msg.ticket)
+        .Denied | .Error => {
+            if msg.ticket == id && s.phase != .Idle {
+                // Empty reason selects the system error attached to this message.
+                failure(mut s, "", false)
+            }
+            return
+        }
+        .Interrupted => {
+            if s.phase != .Idle { failure(mut s, "Dictation interrupted", false) }
+            return
+        }
+        .Paste => {
+            if s.phase == .Idle { deliver(true) }
+            return
+        }
+        .None | .Key | .Quit | .Shutdown => { return }
+        _ => {
+            Mac.control(input)
+            return
+        }
+    }
+    act(mut s, action, msg)
+}
+
+pub fn main() {
+    provide { Mac } {
+        if !Mac.boot() { return }
+        settings()
+        let session = Session {}
+        let keys = Mac.keys()
+        let gesture = Gesture { pressed: 0, released: 0 }
+        menu(session.phase)
+        loop {
+            let msg = Message {}
+            Mac.next(mut msg)
+            let previous = session.phase
+            let input = route(mut gesture, previous, keys, msg)
+            if input is .Quit | .Shutdown { break }
+            handle(mut session, input, msg)
+            if input == .Preferences { keys = Mac.keys() }
+            if previous != session.phase || input == .Preferences {
+                gesture = Gesture { pressed: 0, released: 0 }
+                menu(session.phase)
+            }
+        }
+        if session.phase != .Idle { let _ = Mac.stop(false, false) }
+        Mac.shutdown()
+    }
+}

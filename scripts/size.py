@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("app", type=Path, nargs="?", default=Path(".build/Bloodflow.app"))
+parser.add_argument("app", type=Path, nargs="?", default=Path(".build/v3/Bloodflow.app"))
 args = parser.parse_args()
 app = args.app.resolve(strict=True)
 resources = app / "Contents/Resources"

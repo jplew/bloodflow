@@ -1,6 +1,8 @@
-# How much of Bloodflow can run in Blood?
+# Version two · Blood-first experiment
 
-Try [the entire dictation loop](../core/replay.blood) as a Blood test. It feeds the same handlers used in the Mac app a double tap, an interim “Blood flow”, a single tap and a revised “Bloodflow.” Only the revised text becomes eligible for paste. The test needs no microphone, Accessibility grant or downloaded speech model.
+These results, file links and reproduction commands refer to [the version two checkout](https://github.com/jplew/bloodflow/tree/972ba1b). See [version three](native.md) for the current build.
+
+Try [the entire dictation loop](https://github.com/jplew/bloodflow/blob/972ba1b/core/replay.blood) as a Blood test. It feeds the same handlers used in the Mac app a double tap, an interim “Blood flow”, a single tap and a revised “Bloodflow.” Only the revised text becomes eligible for paste. The test needs no microphone, Accessibility grant or downloaded speech model.
 
 ## Where Blood ends and macOS begins
 
@@ -8,9 +10,9 @@ Try [the entire dictation loop](../core/replay.blood) as a Blood test. It feeds 
 
 | Boundary | Blood owns | Host supplies |
 | --- | --- | --- |
-| [Gesture](../core/main.blood) and [session](../core/session.blood) | Tap timing, transitions, permission callbacks, cancellation, timeout, stale results and delivery eligibility | Key events, permissions, audio capture, timers and execution of actions |
-| [Transcript](../core/transcript.blood) | Decode tinyasr event JSON, join words, retain committed text and replace partials | Rust inference, storage buffers and history |
-| [Motion](../core/motion.blood) and [layout](../core/panel.blood) | Attack and release, timestamp interpolation, centered and scrolling waves, drop geometry, spring poses, layout and accessibility overrides | Display clock, layer drawing, preferences and window placement |
+| [Gesture](https://github.com/jplew/bloodflow/blob/972ba1b/core/main.blood) and [session](https://github.com/jplew/bloodflow/blob/972ba1b/core/session.blood) | Tap timing, transitions, permission callbacks, cancellation, timeout, stale results and delivery eligibility | Key events, permissions, audio capture, timers and execution of actions |
+| [Transcript](https://github.com/jplew/bloodflow/blob/972ba1b/core/transcript.blood) | Decode tinyasr event JSON, join words, retain committed text and replace partials | Rust inference, storage buffers and history |
+| [Motion](https://github.com/jplew/bloodflow/blob/972ba1b/core/motion.blood) and [layout](https://github.com/jplew/bloodflow/blob/972ba1b/core/panel.blood) | Attack and release, timestamp interpolation, centered and scrolling waves, drop geometry, spring poses, layout and accessibility overrides | Display clock, layer drawing, preferences and window placement |
 
 Every recording has a ticket. Canceling advances the ticket before Swift drains the decoder. Audio can still be saved for recovery. An old completion arriving during the next recording cannot authorize a paste. The main thread owns the session and waveform. A serial decoder queue owns the transcript. The generated C header describes the shared data and the host owns the buffers.
 
@@ -67,7 +69,7 @@ This is a small, single-speaker comparison. A few unusual names or number format
 
 ## Reproduce
 
-Use a checkout with the `v0.7.0` tag available, the dependencies in the [README](../README.md) and a logged-in Mac desktop. The HUD benchmark briefly shows the nonactivating panel. The model comparison uses [uv](https://docs.astral.sh/uv/) and downloads the public sample, DuckDB and selected packs into local caches. No private dictations are involved.
+Use a checkout with the `v0.7.0` tag available, the dependencies in the [README](https://github.com/jplew/bloodflow/blob/972ba1b/README.md) and a logged-in Mac desktop. The HUD benchmark briefly shows the nonactivating panel. The model comparison uses [uv](https://docs.astral.sh/uv/) and downloads the public sample, DuckDB and selected packs into local caches. No private dictations are involved.
 
 ```sh
 ./test.sh

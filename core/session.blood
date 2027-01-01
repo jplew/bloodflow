@@ -18,7 +18,6 @@ pub struct Session {
 
 // All callbacks carry the ticket from the start of their work. A stale
 // decoder must never paste, even if a later session is also finishing.
-@export("bf_dispatch")
 pub fn dispatch(mut s: Session, event: Event, ticket: i64) -> Action {
     if ticket != s.ticket { return .Ignore }
     match (s.phase, event) {

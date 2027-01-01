@@ -4,17 +4,19 @@
 
 <p align="center"><img src="docs/hud.png" width="368" alt="Bloodflow showing a live transcript and a red droplet waveform"></p>
 
-This branch explores how much of a native Mac dictation app can live in [Blood](https://github.com/anomalyco/blood). Blood decides when to listen, what words to show, how the drops move and whether a result can paste. Swift connects those decisions to macOS. [tinyasr](https://github.com/dkaraush/tinyasr) recognizes English on the device. The first build fetches dependencies. The installed app needs no network connection or API key.
+**Version three is a [Blood](https://github.com/anomalyco/blood) executable.** The [entry point and event loop](Native/driver.blood) are in Blood. Blood routes recording events, assembles transcripts, decides when to paste and generates the curves for the droplet animation. Objective-C connects it to macOS, including AppKit, AVFoundation, Accessibility and SQLite. [tinyasr](https://github.com/dkaraush/tinyasr) runs locally in Rust. There is no Swift source or SwiftUI dependency in this build.
 
-**[Benchmark results and architecture](docs/experiment.md)** · [Baseline, v0.7.0](https://github.com/jplew/bloodflow/tree/v0.7.0) · [Headless dictation in Blood](core/replay.blood)
+The first build fetches dependencies. The installed app needs no network connection or API key.
+
+**[Native architecture and measurements](docs/native.md)** · [Version two](https://github.com/jplew/bloodflow/tree/972ba1b) · [Baseline](https://github.com/jplew/bloodflow/tree/v0.7.0) · [Headless dictation in Blood](core/replay.blood)
 
 ## Quick start
 
-On an Apple Silicon Mac with macOS 15 or later, install the Xcode 26 command line tools and a stable Rust toolchain with Cargo. Quit any running copy of Bloodflow first. Both branches use the same shortcuts, preferences and local history. Run the following in a checkout.
+On an Apple Silicon Mac with macOS 15 or later, install the Xcode 26 command line tools and a stable Rust toolchain with Cargo. Quit any running copy of Bloodflow first. All three builds use the same shortcuts, preferences and local history. Run the following in a checkout.
 
 ```sh
 ./build.sh
-open .build/Bloodflow.app
+open .build/v3/Bloodflow.app
 ```
 
 | Action | Default |
@@ -38,7 +40,7 @@ open .build/Bloodflow.app
 
 Use **Settings → Recording HUD** to switch between Black and Liquid Glass. Each style remembers its own backdrop opacity. The waveform and text stay at full opacity. The optional edge brightens and dims every 4.2 seconds while listening. Reduce Motion disables this animation. Reduce Transparency uses a solid background. Liquid Glass uses native glass on macOS 26 and a translucent material on older supported versions.
 
-Body text is visible by default. Switch **Show live transcript** off in **Settings…** for a compact waveform. Click the drops while dictating to switch layouts, or right-click them for waveform and transcript options if the microphone indicator crowds out the status icon. These settings only affect the display. Capture starts before the short entrance animation, which uses a fade when Reduce Motion is enabled.
+Body text is visible by default. Switch **Show live transcript** off in **Settings…** for a compact waveform. Click the drops while dictating to switch layouts, or right-click them for waveform and transcript options if the microphone indicator crowds out the status icon. These settings only affect the display. The panel shows Starting… while the microphone opens. Reduce Motion keeps the short fade and disables the spring and pulse.
 
 ## Change the shortcuts
 
@@ -63,21 +65,22 @@ Live text is checkpointed locally as it changes. The final result replaces the d
 
 ## Build and test
 
-Use Xcode Command Line Tools with Swift 6.2, stable Rust with Cargo (edition 2024), and Python 3 for the silence test.
+Use Xcode 26 Command Line Tools with the macOS 26 SDK, stable Rust with Cargo (edition 2024), and Python 3 for the silence test.
 
 ```sh
 ./test.sh
-open .build/Bloodflow.app
+open .build/v3/Bloodflow.app
 # To test a local audio file without the microphone or pasting
-.build/Bloodflow.app/Contents/MacOS/Bloodflow --transcribe path/to/sample.wav
+.build/v3/Bloodflow.app/Contents/MacOS/Bloodflow --transcribe path/to/sample.wav
 ```
 
 `./build.sh` builds the app alone. The first build downloads the Blood 0.0.28 macOS arm64 compiler and selected tinyasr sources and model files, verified against the pinned hashes in scripts/. Subsequent builds use .deps/. Builds use SIGN_IDENTITY if provided, then the identity stored in the local ignored file .deps/sign-identity, otherwise ad hoc signing. Changing identities or rebuilding ad hoc may require re-enabling Accessibility and Microphone.
 
-- **core/** builds the gesture, session, transcript and HUD logic as a Blood static library with a generated C header. Run `cd core && ../.deps/blood/blood test` after building to exercise the core without opening a window.
-- **Sources/** contains the Swift host for AppKit, audio capture, 16 kHz mono conversion, SQLite history, tinyasr calls and paste. Rust inference runs on a serial queue with four decoder threads.
-- **test.sh** exercises the Blood tests, the Swift bridge, transcript assembly, a nonactivating HUD render in .build/hud.png, local synthetic speech at 48 kHz and silence. Timing excludes model load and does not measure microphone latency.
-- **scripts/fetch.sh** pins tinyasr commit 388ffb2eb7d3ba39d9c6b39272f2d6a47b1dc454. The default English session uses en-ru-uk, Silero VAD and tinypar. Build with `BLOODFLOW_MODEL=en-km ./build.sh` to try a smaller English-capable pack. The pinned choices are in `scripts/models.files`. Upstream license files are copied into the app resources.
+- **Native/driver.blood** owns startup, the main loop, the settings form, menu composition and the actions dispatched to macOS.
+- **core/** contains the portable logic. Run `cd core && ../.deps/blood/blood test` after building to run those tests headlessly.
+- **Native/*.m** implements the macOS services. The build generates a C header from the core, compiles these files to a static archive, then runs `blood build` on the combined program.
+- **test.sh** builds an isolated check app, runs the real event loop against simulated keyboard and decoder events, tests disposable history and recovery, then tests the release app against synthetic speech and silence. The checks do not use the microphone or your dictation database.
+- **scripts/fetch.sh** pins tinyasr commit 388ffb2eb7d3ba39d9c6b39272f2d6a47b1dc454. English uses en-km, Silero VAD and tinypar. Use `BLOODFLOW_MODEL=en-ru-uk ./build.sh` for the original speech pack. The pinned choices are in `scripts/models.files`. Upstream license files are copied into the app resources.
 
 For an optional cross-process paste test, run `./scripts/test-paste.sh` from a terminal with Accessibility permission. It briefly focuses three test windows and uses private pasteboards.
 

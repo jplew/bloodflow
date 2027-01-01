@@ -1,0 +1,12 @@
+Package {
+    name: "core"
+    entry: "core.main"
+    ffi: Ffi {
+        symbols: ["bf_*", "mac_*", "exp", "sin", "cos", "sqrt"]
+        macos: Link {
+            lib_dirs: ["vendor"]
+            libs: ["desktop", "tinyasr", "sqlite3"]
+            frameworks: ["AppKit", "QuartzCore", "AVFoundation", "CoreMedia", "CoreAudio", "AudioToolbox", "Carbon", "ApplicationServices", "Accelerate", "Security", "CoreFoundation", "Foundation", "CoreGraphics"]
+        }
+    }
+}

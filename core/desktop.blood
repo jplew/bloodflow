@@ -1,0 +1,89 @@
+namespace core
+
+// A single mailbox on the main thread. Payloads (audio, text and AX objects)
+// stay with the host until Blood consumes the event. Decoder jobs carry tickets.
+@repr(i32)
+@derive(Copy, Eq)
+pub enum Input {
+    None, Key, Toggle, Cancel, Escape, Granted, Denied, Preview, Result, Error,
+    Timeout, Saved, Interrupted, Paste, Copy, History, Settings, Undo, Quit,
+    Preferences, Transcript, Scroll, Center, Shutdown
+}
+
+@repr(C)
+pub struct Message {
+    kind: Input = .None
+    ticket: i64 = 0
+    edge: i32 = 0
+    code: i32 = 0
+    time: i64 = 0
+    level: f64 = 0.0
+}
+
+@repr(C)
+pub struct Keys {
+    start: i32 = 63
+    finish: i32 = 63
+    start_single: bool = false
+    finish_single: bool = true
+}
+
+@export("bf_route")
+pub fn route(mut g: Gesture, phase: Phase, keys: Keys, msg: Message) -> Input {
+    if msg.kind != .Key {
+        if msg.kind is .Preferences | .Escape | .Toggle | .Paste {
+            g = Gesture { pressed: 0, released: 0 }
+        }
+        return msg.kind
+    }
+    if !(phase is .Idle | .Listening) { return .None }
+    let starting = phase == .Idle
+    let code = if starting { keys.start } else { keys.finish }
+    let single = if starting { keys.start_single } else { keys.finish_single }
+    let edge = if msg.code == code { msg.edge } else { -1 }
+    if tap(mut g, edge, msg.time, single) { .Toggle } else { .None }
+}
+
+test "shortcut changes and other keys break pending tap sequences" {
+    let g = Gesture { pressed: 0, released: 0 }
+    let keys = Keys {}
+    let down = Message { kind: .Key, code: 63, edge: 1, time: 100 }
+    let up = Message { kind: .Key, code: 63, time: 120 }
+    assert route(mut g, .Idle, keys, down) == .None
+    assert route(mut g, .Idle, keys, up) == .None
+    assert route(mut g, .Idle, keys, Message { kind: .Preferences }) == .Preferences
+    assert g.released == 0
+    assert route(mut g, .Listening, keys, down) == .None
+    assert route(mut g, .Listening, keys, up) == .Toggle
+    assert route(mut g, .Finishing, keys, down) == .None
+    assert route(mut g, .Idle, keys, down) == .None
+    assert route(mut g, .Idle, keys, Message { kind: .Key, code: 56 }) == .None
+    assert g.pressed == 0
+}
+
+@repr(i32)
+@derive(Copy, Eq)
+pub enum Focus { Text, Container, Window, Other }
+
+@repr(i32)
+@derive(Copy, Eq)
+pub enum PasteRoute { CopyOnly, Keyboard, Menu }
+
+// Ask the OS for the localized Paste command only for plausible containers.
+// Explicitly read-only and protected controls always veto insertion.
+@export("bf_paste_route")
+pub fn paste_route(focus: Focus, blocked: bool, writable: bool,
+                   writable_value: bool, plain_window: bool) -> PasteRoute {
+    if blocked { return .CopyOnly }
+    if writable || (focus == .Text && writable_value) { return .Keyboard }
+    if focus is .Text | .Container || (focus == .Window && plain_window) { return .Menu }
+    .CopyOnly
+}
+
+test "a secure or read-only control vetoes paste even when settable" {
+    assert paste_route(.Text, true, true, true, false) == .CopyOnly
+    assert paste_route(.Text, false, false, true, false) == .Keyboard
+    assert paste_route(.Container, false, false, true, false) == .Menu
+    assert paste_route(.Window, false, false, false, false) == .CopyOnly
+    assert paste_route(.Other, false, false, false, false) == .CopyOnly
+}
