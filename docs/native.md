@@ -1,4 +1,4 @@
-# Bloodflow v0.9 · Native experiment
+# Inside Bloodflow
 
 The [Blood program](../Native/driver.blood) owns the lifetime of the process. The [build](../build.sh) generates a C header, compiles the macOS services with Clang, then calls Blood 0.0.28 to link the final executable. The release app contains no Swift sources and has no direct link to SwiftUI or the Swift runtime.
 
@@ -17,15 +17,43 @@ When a field cannot accept AXSelectedText, Bloodflow sends at most 20 UTF-16 uni
 
 ### Optional cleanup
 
-Blood checks the microphone level and text revisions for each live update. A [pause](../core/desktop.blood) requires 480 ms of quiet and 250 ms without a text revision. The [live preview](../Native/Live.m) limits inference to the recent phrase and compares up to 48 words per version. A new hypothesis, a settings change or a session transition invalidates delayed edits. Only the label animates. Live suggestions never overwrite the raw checkpoint.
+Blood checks the microphone level and text revisions for each live update. A [pause](../core/desktop.blood) requires 480 ms of quiet and 250 ms without a text revision. The [live preview](../Native/Live.m) limits inference to the recent phrase and compares up to 48 words per version. A new hypothesis, a change to cleanup settings or a session transition invalidates delayed edits. Only the label animates. Live suggestions never overwrite the raw checkpoint.
 
-After the decoder produces final text, Blood validates the recording ticket before requesting cleanup. With Vedu enabled the host checkpoints the raw text and retains the audio in memory until delivery or cancellation. A private pipe connects the [macOS service](../Native/Cleanup.m) to a [Python MLX worker](../Native/vedu.py) loaded from a local installation. The worker gets only final text, without clipboard contents or application context. Preview and final messages have separate IDs. A final request supersedes a pending preview and uses fresh input. The personal dictionary is applied locally before and after cleanup. A failed, late or rejected reply falls back to the original. Escape still invalidates the ticket. The worker runs with Hugging Face offline mode enabled.
+After the decoder produces final text, Blood validates the recording ticket before requesting cleanup. With Vedu enabled the host checkpoints the raw text and retains the audio in memory until delivery or cancellation. A private pipe connects the [macOS service](../Native/Cleanup.m) to a [Python MLX worker](../Native/vedu.py) loaded from a local installation. The worker receives text for the recent phrase or the final dictation. It never receives clipboard contents or application context. Preview and final messages have separate IDs. A final request supersedes a pending preview and uses fresh input. The personal dictionary is applied locally before and after cleanup. A failed, late or rejected reply falls back to the original. Escape still invalidates the ticket. The worker runs with Hugging Face offline mode enabled.
 
 ### Diagnosing omissions
 
 The [debug archive](../Native/DebugArchive.m) stores the same 16 kHz mono signed PCM used for recovery in a standard WAV container. A JSON file records the recognition and cleanup stages and the insertion route. Both files share the SQLite entry ID. The archive uses a separate serial queue, a seven-day expiry and a 100 MB budget. It leaves the recovery table alone. To rerun recognition on a saved file, use `.build/v3/Bloodflow.app/Contents/MacOS/Bloodflow --transcribe "/path/to/take.wav"`. This prints text locally and bypasses Vedu.
 
-## Measured on Apple M3 Pro
+## Current build on Apple M3 Pro
+
+Bloodflow 0.9.1, macOS 26.5.1, Blood 0.0.28, arm64 release build with the en-km pack. The size script counts file lengths in decimal MB. ZIP is a local estimate made with `ditto`.
+
+| Component | Size |
+| --- | ---: |
+| tinyasr speech weights | 34.62 MB |
+| Silero voice activity detector | 2.20 MB |
+| tinypar paragraph formatting | 0.81 MB |
+| Executable including inference code | 1.31 MB |
+| Icons, notices, worker script and other files | 0.57 MB |
+| **Installed app** | **39.51 MB** |
+| Compressed app | 33.92 MB |
+
+The [optional Vedu pack](guide.md#optional-english-cleanup) and its MLX environment used about 1 GB combined on this machine. History, compiler, installer caches and build files are separate. The [second prototype](experiment.md) used the same speech pack with a 2.49 MB executable. The current executable is about 47% smaller. Most of the bundle is still model data.
+
+| HUD benchmark | Run 1 | Run 2 |
+| --- | ---: | ---: |
+| First show to 90% opacity | 79.50 ms | 67.47 ms |
+| Warm median to submit | 1.37 ms | 1.37 ms |
+| Warm median to 50% opacity | 44.17 ms | 44.14 ms |
+| Warm median to 90% opacity | 68.49 ms | 68.10 ms |
+| Warm p95 to 90% opacity | 69.58 ms | 69.35 ms |
+
+Each run of [the benchmark](../Tests/Checks.m) opens the default 640-point panel once, then samples 20 warm openings. The timer starts when the app asks to display the HUD and observes Core Animation presentation opacity. It excludes shortcut detection, microphone startup, recognition and display scanout. The panel fades in over 60 ms and the spring settles over 460 ms.
+
+## Earlier paired experiment on Apple M3 Pro
+
+These are the original V2 and [early V3](https://github.com/jplew/bloodflow/tree/3ac8877) measurements, before optional cleanup and the new icon.
 
 Version two is [972ba1b](https://github.com/jplew/bloodflow/tree/972ba1b) with the same en-km pack as version three. Decimal MB include signed app files. The ZIP figures come from ditto. Both versions include 37.63 MB of models.
 

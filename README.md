@@ -1,119 +1,87 @@
+<p align="center">
+  <img src="docs/bloodflow.png" alt="Bloodflow. Dictation that stays on your Mac. The live transcript crosses out Thursday and replaces it with Friday." width="960">
+</p>
+
 # Bloodflow
 
-**Offline dictation for Apple Silicon Macs.** Double-tap **fn**, speak, then tap **fn** once to paste. Watch the words take shape in a floating waveform without leaving your editor.
+**Double-tap fn. Speak. Tap fn once.** Your words appear at the cursor, and whatever you copied earlier is still on your clipboard.
 
-<p align="center"><img src="docs/hud.png" width="368" alt="Bloodflow showing a live transcript and a red droplet waveform"></p>
+I wanted to see if I could replace my dictation subscription with a tiny Mac app written in [Blood](https://github.com/anomalyco/blood). I used it for a full day of work. The part that won me over was watching it catch a correction mid-sentence.
 
-**Version three is a [Blood](https://github.com/anomalyco/blood) executable.** The [entry point and event loop](Native/driver.blood) are in Blood. Blood routes recording events, assembles transcripts, decides when to paste and generates the curves for the droplet animation. Objective-C connects it to macOS, including AppKit, AVFoundation, Accessibility and SQLite. [tinyasr](https://github.com/dkaraush/tinyasr) runs locally in Rust. There is no Swift source or SwiftUI dependency in this build.
+Say **“Let's ship on Thursday. Sorry, Friday.”** Pause for a beat. With [local cleanup](#add-live-corrections) enabled, Thursday fades out in red and Friday appears in mint. Keep talking.
 
-The first build fetches dependencies. The installed app needs no network connection or API key.
+[Build it](#build-it) · [Set up live corrections](#add-live-corrections) · [User guide](docs/guide.md) · [Benchmarks](docs/native.md#current-build-on-apple-m3-pro) · [Read the Blood entry point](Native/driver.blood)
 
-**[Native architecture and measurements](docs/native.md)** · [Version two](https://github.com/jplew/bloodflow/tree/972ba1b) · [Baseline](https://github.com/jplew/bloodflow/tree/v0.7.0) · [Headless dictation in Blood](core/replay.blood)
+## What you get
 
-## Quick start
+- **Offline English dictation.** [tinyasr](https://github.com/dkaraush/tinyasr) streams text as you speak. After setup, you can turn off Wi-Fi and keep going. No account, API key, word cap or subscription.
+- **A way back when focus moves.** Click the field you meant to use and press **⌃⌘V**. Search Dictation History for older text. Hit **Esc** by accident? Click **Undo** or recover the recording later.
+- **Your vocabulary.** Teach the personal dictionary that “blood flow” means “Bloodflow”. It works in the live preview and final text, even with cleanup off.
+- **A HUD you can tune.** Watch the red drops scroll or ripple from the center. Resize the transcript, switch to glass, or hide the words and keep just the waveform.
 
-On an Apple Silicon Mac with macOS 15 or later, install the Xcode 26 command line tools and a stable Rust toolchain with Cargo. Quit any running copy of Bloodflow first. All three builds use the same shortcuts, preferences and local history. Run the following in a checkout.
+## What it costs to run
+
+Bloodflow charges **$0 per month**. If it replaces a $15 monthly dictation plan like [Wispr Flow Pro billed monthly](https://wisprflow.ai/pricing), that's **$180 a year** in subscription fees saved. You supply the Mac. Bloodflow focuses on dictation and leaves meeting notes and team services to other tools.
+
+| Measured on an Apple M3 Pro | Result |
+| --- | ---: |
+| Installed app, including speech models | **39.5 MB** |
+| Speech recognition weights alone | 34.6 MB |
+| Executable, including inference code | 1.31 MB |
+| Warm HUD opening to 90% opacity, median | **~68 ms** |
+| Optional English cleanup model and runtime | ~1 GB extra |
+
+The timing measures how quickly the panel appears. Recognition runs separately. [See the breakdown and reproduce the measurements.](docs/native.md#current-build-on-apple-m3-pro)
+
+## Build it
+
+For **Apple Silicon and macOS 15+**. Install the Xcode 26 Command Line Tools with the macOS 26 SDK and [stable Rust with Cargo](https://rustup.rs/). Quit any earlier copy of Bloodflow first.
 
 ```sh
+git clone https://github.com/jplew/bloodflow.git
+cd bloodflow
 ./build.sh
 open .build/v3/Bloodflow.app
 ```
 
-| Action | Default |
+The first build downloads the pinned Blood compiler, tinyasr sources and model files. Open the striped drop in the menu bar, choose **Settings**, and allow Microphone and Accessibility. If double-tapping fn also triggers macOS Dictation or another app, change that shortcut or pick different keys in Bloodflow.
+
+| Shortcut | Action |
 | --- | --- |
-| Start listening | Double-tap fn |
-| Finish and paste | Tap fn |
-| Paste last completed transcript | ⌃⌘V |
-| Cancel and save for recovery | Esc |
-| Dismiss Undo | Esc again |
-| Discard permanently | × |
+| fn twice | Start dictation |
+| fn once | Finish and insert |
+| ⌃⌘V | Insert the last completed dictation |
+| Esc | Cancel and save for recovery |
+| Esc again | Dismiss the Undo prompt |
 
-## Try it
+## Add live corrections
 
-1. Open Bloodflow.app. Click the waveform icon in the menu bar and choose **Settings…**. Allow Accessibility for the shortcut and paste, and Microphone for dictation. You can also enable both under System Settings → Privacy & Security. Quit and reopen Bloodflow after granting Accessibility if needed.
-2. Pause any conflicting Wispr Flow shortcut. In System Settings → Keyboard, choose **Do Nothing** for the Globe key and change the Dictation shortcut if it also uses double fn. Bloodflow observes the shortcut and does not suppress other actions.
-3. Focus an empty TextEdit document. Double-tap fn, wait for **Listening…**, speak, then tap fn once to finish and paste. You can also start from the menu and finish with the checkmark. Esc cancels without pasting and offers recovery. The × button or **Discard dictation** discards the take permanently. Esc also reaches the foreground app.
-4. Watch the waveform and latest words. Recognition can revise earlier words. In **Settings…**, choose **Scrolling** for a timeline with the newest sound on the right, or **Center Out** for symmetrical ripples. The choice persists across launches. When you stop, Bloodflow inserts the transcript directly into the input focused at stop time, even if you started in another app. If there's no suitable input or you switch fields during finalization, the transcript stays in History. Focus an input and press **⌃⌘V** to retry, or click **Copy transcript** on the notice and use **⌘V**. Only a successful explicit copy shows “Transcript copied”.
-5. To paste the last completed transcript again, focus the desired input and press **Control-Command-V** (⌃⌘V) while idle. This works even if you have copied something else since dictating. The shortcut is global. Disable any conflicting shortcut in Wispr Flow or other apps, then reopen the waveform menu to retry registration.
-
-## Optional English cleanup
-
-[Vedu Scribe 0.8B](https://huggingface.co/heyvedu/vedu-scribe-0.8b) cleans the final text locally. It can remove fillers and repeated phrases, resolve spoken corrections and format numbers. It can also change meaning. Check names, quantities, commands and negations.
-
-The switch defaults to off. To install the optional pack on Apple Silicon, install [uv](https://docs.astral.sh/uv/) and run `./scripts/install-vedu.sh` once. The installer verifies six model files against pinned hashes and creates a separate Python 3.12 and MLX environment in `~/Library/Application Support/Bloodflow/Vedu`. Allow about 1 GB for the pack and runtime, plus installer caches. The app bundle includes only the small worker script. The model publisher lists the weights under Apache 2.0.
-
-1. In **Settings → Dictation cleanup**, enable **Vedu Scribe · English**. The status should say **Ready · on device** after warmup. Turning it off stops the helper.
-2. With **Clean up during pauses** on, the expanded HUD shows words immediately, then asks Vedu to clean the recent phrase after about half a second of quiet. **Highlight live corrections** briefly strikes out removals in red and shows additions in mint. You can disable either behavior. Compact mode skips live cleanup.
-3. When you stop, Bloodflow sends the full transcript through a local pipe to the MLX helper. The original with your dictionary spellings is used if the worker is loading, unavailable, times out after two seconds or rejects the output. Very long dictations can fall back to the original.
-4. A **Vedu** label in History identifies processed text. If the wording changed, click **Original** to compare and **Cleaned** to switch back. **Copy** copies the displayed version. ⌃⌘V always inserts the last completed result without running cleanup again.
-
-## Personal dictionary
-
-In **Settings → Dictation cleanup → Personal dictionary**, click **Edit dictionary…**. Add one preferred spelling per line. List common mishearings after an equals sign. For example, `Bloodflow = blood flow, blood flo`. A spelling on its own standardizes capitalization. Matching ignores case, respects word boundaries and prefers longer phrases. Blank the list and save to clear all entries.
-
-The dictionary applies to the live preview and the final text even when Vedu is off. If a model rewrite loses a recognized dictionary term, Bloodflow keeps the spelling-corrected input instead. Check **Original** in History for the unedited recognition. **Spelling** marks dictionary-only edits.
-
-## Recording HUD
-
-Use **Settings → Recording HUD → Transcript width** to resize the single line of live text while dictating. The slider goes from the original 348 points to 1,200 points and defaults to 640. Bloodflow fits the panel to the current screen and remembers your preferred width. The compact waveform and notices keep their original sizes.
-
-Use **Settings → Recording HUD** to switch between Black and Liquid Glass. Each style remembers its own backdrop opacity. The waveform and text stay at full opacity. The optional edge brightens and dims every 4.2 seconds while listening. Reduce Motion disables this animation. Reduce Transparency uses a solid background. Liquid Glass uses native glass on macOS 26 and a translucent material on older supported versions.
-
-Body text is visible by default. Switch **Show live transcript** off in **Settings…** for a compact waveform. Click the drops while dictating to switch layouts, or right-click them for waveform and transcript options if the microphone indicator crowds out the status icon. These settings only affect the display. The panel shows Starting… while the microphone opens. Reduce Motion keeps the short fade and disables the spring and pulse.
-
-## Change the shortcuts
-
-Open the waveform menu → **Settings…** and look under **Keyboard shortcuts**. Choose a single or double tap independently for Start dictation and Finish and paste. Both accept fn or either side of Option, Control and Command. Changes apply immediately and persist across launches. Restore default shortcuts returns to double fn to start and single fn to finish.
-
-A tap fires on release and must be 300 ms or shorter. A double tap must finish within 450 ms of the first release. Other keystrokes cancel a pending tap.
-
-## History and recovery
-
-Open **Dictation History…** in the waveform menu for a searchable log grouped by day. Copy or delete an entry, or clear the history with confirmation. **Copy Recent** lists the newest three entries, including drafts. ⌃⌘V uses the latest completed dictation, including across restarts.
-
-Press **Esc** while listening to stop with no paste or clipboard change. Press Esc again to hide the Undo notice without removing the recording. Click **Undo** within six seconds or open **Dictation History…** and click **Recover** next to the canceled entry. Bloodflow runs recognition again on this Mac and shows the transcript for review. Recovery does not automatically paste. Canceled entries are excluded from ⌃⌘V and Copy Recent until recovered. If recognition fails, retry or delete the entry. Takes canceled before audio arrived may have nothing to save.
-
-Live text is checkpointed locally as it changes. The final result replaces the draft before automatic paste. After a crash, interruption, failed final pass or 10-second finalization timeout, look for a **Draft** badge. The draft may be incomplete or inaccurate. An explicit discard removes the in-progress draft. A crash before any text was recognized may leave no draft.
-
-## Debug recordings
-
-**Settings → Debug recordings → Save completed dictations locally** is off by default. Turn it on before starting a take to diagnose omissions. With it enabled, History shows **Play audio** and **Show files** for saved takes. If Vedu changed the words, click **Original** to compare. Playback stops when you start dictating.
-
-Each completed take gets a WAV file and a JSON report with the same ID under `~/Library/Application Support/Bloodflow/DebugRecordings/`. They contain your voice and words in plain local files. The folder is excluded from normal macOS backups. The report includes the last live preview, the raw final transcript, the Vedu result when available, the final text and the insertion method attempted. It does not read the destination editor or confirm what appeared there. For a missed word, listen to the WAV, compare each stage, then compare the final text with what the editor received.
-
-Debug files are limited to seven days and 100 MB combined. Oldest pairs go first. Expiry runs at launch, hourly while running and before each save. A recording larger than the entire limit is skipped. Switching off stops new saves. **Delete recordings…** clears the debug files and keeps history and canceled audio. Deleting a history entry removes its debug files, too.
-
-## Privacy and limits
-
-- During recording, the app buffers 16 kHz mono PCM in memory. With debug recordings off, only Esc-canceled takes retain audio on disk (about 1.92 MB per minute), until successful recovery, deletion or clearing history. Deliberate discards never save debug recordings. Canceled audio has no automatic expiry or size cap. Deleting or recovering a take frees its audio pages for reuse within SQLite, so the file may keep its previous size. Canceled audio and text transcripts (including originals for Vedu results) are stored in a local SQLite database under `~/Library/Application Support/Bloodflow/` until deleted. This directory is private to your account by default. The database is not separately encrypted and can be included in backups. The command-line file test prints its results.
-- Automatic paste requires Accessibility. Bloodflow skips recognized secure fields and checks for an editable control. When an editor exposes only a container or display buffer, Bloodflow checks for an enabled standard Paste menu command. It uses the same logic for every application and for both fn and ⌃⌘V. If the HUD says to enable Accessibility, grant it to the installed app in System Settings → Privacy & Security → Accessibility. Custom editors and terminals can expose incomplete focus information. If the editor cannot replace the selection through Accessibility, Bloodflow sends Unicode keyboard events in small groups about 30 ms apart. Keep focus in the same input until insertion finishes. Some editors ignore them. When only keyboard events are available, Bloodflow replaces runs of line breaks and tabs with a space to avoid sending Return or Tab. History, explicit Copy and direct Accessibility insertion preserve the original formatting.
-- Dictation and ⌃⌘V leave the clipboard untouched. Only **Copy transcript** on the HUD, **Copy last transcript**, **Copy Recent** and **Copy** in History put plain text on the clipboard. Clipboard managers may retain this text. Clearing the last transcript in Bloodflow does not clear the clipboard. Avoid dictating secrets.
-- The system permission grants, physical fn behavior, microphone quality and insertion into each editor need a hands-on check. Language auto-detection is not available.
-
-## Build and test
-
-Use Xcode 26 Command Line Tools with the macOS 26 SDK, stable Rust with Cargo (edition 2024), and Python 3 for the silence test.
+The base app works on its own. To try [Vedu Scribe 0.8B](https://huggingface.co/heyvedu/vedu-scribe-0.8b), install [uv](https://docs.astral.sh/uv/) and run this once from the repository.
 
 ```sh
-./test.sh
-open .build/v3/Bloodflow.app
-# To test a local audio file without the microphone or pasting
-.build/v3/Bloodflow.app/Contents/MacOS/Bloodflow --transcribe path/to/sample.wav
+./scripts/install-vedu.sh
 ```
 
-`./build.sh` builds the app alone. The first build downloads the Blood 0.0.28 macOS arm64 compiler and selected tinyasr sources and model files, verified against the pinned hashes in scripts/. Subsequent builds use .deps/. Builds use SIGN_IDENTITY if provided, then the identity stored in the local ignored file .deps/sign-identity, otherwise ad hoc signing. Changing identities or rebuilding ad hoc may require re-enabling Accessibility and Microphone.
+Enable **Settings → Dictation cleanup → Vedu Scribe · English**. With the live transcript visible, a short pause gives Vedu a chance to clean up the latest phrase using MLX on your Mac. On stop, it gets a fresh pass at the full text. If it times out, Bloodflow keeps the original with your dictionary spellings. Check important names and numbers against **Original** in History.
 
-- **Native/driver.blood** owns startup, the main loop, the settings form, menu composition and the actions dispatched to macOS.
-- **core/** contains the portable logic. Run `cd core && ../.deps/blood/blood test` after building to run those tests headlessly.
-- **Native/*.m** implements the macOS services. The build generates a C header from the core, compiles these files to a static archive, then runs `blood build` on the combined program.
-- **test.sh** builds an isolated check app, runs the real event loop against simulated keyboard and decoder events, tests disposable history and recovery, then tests the release app against synthetic speech and silence. The checks do not use the microphone or your dictation database.
-- **scripts/fetch.sh** pins tinyasr commit 388ffb2eb7d3ba39d9c6b39272f2d6a47b1dc454. English uses en-km, Silero VAD and tinypar. Use `BLOODFLOW_MODEL=en-ru-uk ./build.sh` for the original speech pack. The pinned choices are in `scripts/models.files`. Upstream license files are copied into the app resources.
+## Where your voice goes
 
-With the optional pack installed, `BF_TEST_VEDU=1 ./test.sh` also exercises local cleanup, timeout recovery and reinsertion.
+Bloodflow runs recognition and cleanup on your Mac. It sends no audio or transcripts to a transcription service. The app you dictate into can still sync or share the text you insert.
 
-For an optional cross-process paste test, run `./scripts/test-paste.sh` from a terminal with Accessibility permission. It briefly focuses disposable test windows and checks that the system clipboard change count stays constant.
+Text history stays in a local SQLite database until you delete it. Bloodflow keeps canceled audio until you recover or delete the take. Completed audio is discarded by default. Optional debug recordings are limited to seven days and 100 MB. Local files can contain sensitive text and audio. [Storage, backups and deletion](docs/guide.md#privacy-and-limits)
 
+Only explicit Copy actions change your clipboard. Some editors expose limited Accessibility support. Bloodflow can type into those editors in small chunks, replacing line breaks and tabs with spaces. If insertion fails, the full formatted result stays in History.
 
-## Shipping size
+## Built in Blood
 
-Run `python3 scripts/size.py` for installed file sizes and a temporary ZIP estimate. The executable includes the linked tinyasr inference code. The model files are measured separately. Local history, development tools and build intermediates are outside the bundle.
+Inspired by [Switchblade](https://github.com/anomalyco/switchblade), Bloodflow starts in [Blood](Native/driver.blood). Blood owns the event loop, [recording state](core/session.blood), [transcript assembly](core/transcript.blood) and even the [Bézier curves for the drops](core/motion.blood). Objective-C connects those decisions to AppKit, audio, Accessibility and SQLite. Rust runs tinyasr. The optional MLX helper uses Python.
+
+| Version | Architecture |
+| --- | --- |
+| [V1 · Swift](https://github.com/jplew/bloodflow/tree/v1-swift) | Swift app with a Blood gesture and session core |
+| [V2 · Blood first](https://github.com/jplew/bloodflow/tree/v2-blood-first) | Blood takes over transcript policy and animation, Swift hosts the UI |
+| [V3 · Native](docs/native.md) | Blood executable, AppKit services, no Swift or SwiftUI dependency |
+
+Curious how it works? [Follow one dictation from the first tap to insertion](core/replay.blood), or [run the tests](docs/guide.md#build-and-test).
+
+If Bloodflow earns a spot in your menu bar, **star the repo**. If it misses a word, [open an issue](https://github.com/jplew/bloodflow/issues) with a short, non-sensitive example. Please keep private recordings and debug reports off GitHub.
